@@ -13,22 +13,9 @@ function [selected_groups, selected_groups_reloaded, recap_all] = ...
 
     selected_groups = struct();
 
-    selected_groups_reloaded = false;
-
-    % recap_all devient un conteneur par type :
-    %
-    % recap_all.FCD  = tableau recap FCD
-    % recap_all.SHAM = tableau recap SHAM
-    % etc.
-    %
-    % Les fichiers .mat eux-mêmes peuvent continuer à contenir
-    % simplement :
-    %
-    % recap_all = tableau
-    %
-    % La séparation par type est faite uniquement ici au chargement.
-
     recap_all = struct();
+
+    selected_groups_reloaded = false;
 
     recap_loaded = false;
 
@@ -47,7 +34,8 @@ function [selected_groups, selected_groups_reloaded, recap_all] = ...
     % Vérifier s'il existe au moins une présélection
     %==============================================================
 
-    mode_names = fieldnames(selection_mode);
+    mode_names = ...
+        fieldnames(selection_mode);
 
     is_preselected = false;
 
@@ -92,12 +80,16 @@ function [selected_groups, selected_groups_reloaded, recap_all] = ...
 
 
     %==============================================================
-    % Boucle sur les groupes sélectionnés
+    % Boucle sur les types sélectionnés
+    %
+    % Chargement séquentiel volontaire :
+    % selected_groups / recap_all peuvent être volumineux.
     %==============================================================
 
     for i = 1:numel(choices)
 
-        choice = choices(i);
+        choice = ...
+            choices(i);
 
 
         if choice < 1 || ...
@@ -204,7 +196,7 @@ function [selected_groups, selected_groups_reloaded, recap_all] = ...
 
 
         %==========================================================
-        % Vérifier l'existence du fichier
+        % Vérifier l'existence
         %==========================================================
 
         if exist( ...
@@ -224,7 +216,7 @@ function [selected_groups, selected_groups_reloaded, recap_all] = ...
 
 
         %==========================================================
-        % Informations sur le fichier
+        % Date du fichier
         %==========================================================
 
         file_info = ...
@@ -315,9 +307,14 @@ function [selected_groups, selected_groups_reloaded, recap_all] = ...
             end
 
 
-            %------------------------------------------------------
-            % Charger uniquement les variables nécessaires
-            %------------------------------------------------------
+            %======================================================
+            % Chargement
+            %======================================================
+
+            fprintf( ...
+                '\nChargement de %s...\n', ...
+                current_type);
+
 
             if has_recap_all
 
@@ -365,17 +362,15 @@ function [selected_groups, selected_groups_reloaded, recap_all] = ...
                 'Structure selected_groups invalide : %s', ...
                 selected_groups_path);
 
+            clear loaded_data
+
             continue;
 
         end
 
 
-        loaded_selected_groups = ...
-            loaded_data.selected_groups;
-
-
         if ~isfield( ...
-                loaded_selected_groups, ...
+                loaded_data.selected_groups, ...
                 current_type)
 
             warning( ...
@@ -384,68 +379,89 @@ function [selected_groups, selected_groups_reloaded, recap_all] = ...
                  'selected_groups.%s.'], ...
                 current_type);
 
+            clear loaded_data
+
             continue;
 
         end
 
 
         %==========================================================
-        % Récupérer selected_groups du type correspondant
+        % Charger uniquement selected_groups du type courant
         %==========================================================
 
         selected_groups.(current_type) = ...
-            loaded_selected_groups.(current_type);
+            loaded_data.selected_groups.(current_type);
 
 
         selected_groups_reloaded = true;
 
 
         fprintf( ...
-            'selected_groups chargé pour %s :\n%s\n', ...
-            current_type, ...
-            selected_groups_path);
+            'selected_groups chargé pour %s.\n', ...
+            current_type);
 
 
         %==========================================================
-        % Récupérer recap_all
+        % recap_all
+        %
+        % recap_all est déjà au même format que selected_groups :
+        %
+        % recap_all.FCD
+        % recap_all.SHAM
+        % etc.
+        %
+        % On récupère donc uniquement le type courant.
         %==========================================================
 
-        if ~has_recap_all
+        if has_recap_all
+
+            if isstruct( ...
+                    loaded_data.recap_all) && ...
+                    isfield( ...
+                        loaded_data.recap_all, ...
+                        current_type)
+
+                recap_all.(current_type) = ...
+                    loaded_data.recap_all.(current_type);
+
+
+                recap_loaded = true;
+
+
+                fprintf( ...
+                    'recap_all chargé pour %s.\n', ...
+                    current_type);
+
+            else
+
+                warning( ...
+                    'load_last_selected_groups:MissingRecapType', ...
+                    ['recap_all existe mais ne contient pas ' ...
+                     'recap_all.%s dans :\n%s'], ...
+                    current_type, ...
+                    selected_groups_path);
+
+            end
+
+        else
 
             fprintf( ...
-                ['recap_all absent du fichier pour %s.\n' ...
-                 'selected_groups a néanmoins été chargé.\n'], ...
+                'recap_all absent du fichier pour %s.\n', ...
                 current_type);
-
-            continue;
 
         end
 
 
-        %----------------------------------------------------------
-        % IMPORTANT :
-        %
-        % Dans le fichier :
-        %
-        % loaded_data.recap_all = tableau
-        %
-        % Dans la variable de sortie :
-        %
-        % recap_all.FCD  = tableau FCD
-        % recap_all.SHAM = tableau SHAM
-        %
-        % Ainsi, aucun type ne peut écraser le recap d'un autre.
-        %----------------------------------------------------------
+        %==========================================================
+        % Libérer la structure complète avant le prochain type
+        %==========================================================
 
-        recap_all.(current_type) = ...
-            loaded_data.recap_all;
-
-
-        recap_loaded = true;
+        clear loaded_data
 
 
         fprintf( ...
-            'recap_all chargé pour %s.\n', ...
+            'Chargement de %s terminé.\n', ...
             current_type);
 
     end
@@ -459,6 +475,11 @@ function [selected_groups, selected_groups_reloaded, recap_all] = ...
 
         fprintf( ...
             '\nselected_groups : chargement terminé.\n');
+
+    else
+
+        fprintf( ...
+            '\nAucun selected_groups précédent chargé.\n');
 
     end
 

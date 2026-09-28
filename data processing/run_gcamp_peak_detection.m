@@ -21,10 +21,8 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
     clear_outputs_requested, ...
     recap_all_animal, ...
     viewer_recording_mask)
-
     numFolders = ...
         numel(gcamp_output_folders);
-
     % ==========================================================
     % Optional Viewer recording mask
     %
@@ -32,19 +30,13 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
     % Non-selected recordings are skipped entirely and are not marked
     % as modified.
     % ==========================================================
-
     if nargin < 22 || isempty(viewer_recording_mask)
-
         viewer_recording_mask = ...
             true(numFolders,1);
-
     else
-
         viewer_recording_mask = ...
             logical(viewer_recording_mask(:));
-
         if numel(viewer_recording_mask) ~= numFolders
-
             error( ...
                 'run_gcamp_peak_detection:ViewerRecordingMaskSizeMismatch', ...
                 ['viewer_recording_mask doit contenir une valeur par ' ...
@@ -53,20 +45,20 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 numel(viewer_recording_mask));
         end
     end
-
-    % Une ligne du recap par enregistrement, une cellule par plan dans
-    % chaque colonne. Conserver toutes les autres colonnes et lignes.
+    % ==========================================================
+    % RECAP
+    %
+    % Nouvelle structure : une ligne par plan.
+    % Colonnes specifiques aux plans :
+    %   Plane            : 0, 1, 2, ...
+    %   recording_keep   : NaN, 0 ou 1
+    %   comment_saved    : string
+    % ==========================================================
     if istable(recap_all_animal)
-        if ~ismember('recording_keep',recap_all_animal.Properties.VariableNames) || ...
-                ~iscell(recap_all_animal.recording_keep)
-            recap_all_animal.recording_keep = cell(height(recap_all_animal),1);
-        end
-        if ~ismember('comment_saved',recap_all_animal.Properties.VariableNames) || ...
-                ~iscell(recap_all_animal.comment_saved)
-            recap_all_animal.comment_saved = cell(height(recap_all_animal),1);
-        end
+        recap_all_animal = ...
+            initialize_recap_scalar_columns( ...
+                recap_all_animal);
     end
-
     % ==========================================================
     % Full inputs / full results policy
     %
@@ -80,44 +72,33 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
     % before peak_detection_tuner is called.
     % ==========================================================
     include_stims = false;
-
     % ==========================================================
     % Defaults
     % ==========================================================
-
     if nargin < 16 || ...
             isempty(include_electroporated)
-
         include_electroporated = ...
             '1';
     end
-
     if nargin < 17 || ...
             isempty(peak_detection_mode)
-
         peak_detection_mode = ...
             'global';
     end
-
     if nargin < 20 || ...
             isempty(clear_outputs_requested)
-
         clear_outputs_requested = ...
             false;
     end
-
     include_electroporated = ...
         char(string(include_electroporated));
-
     process_electroporated_combined = ...
         strcmp( ...
             include_electroporated, ...
             '1');
-
     % ==========================================================
     % Detection fields GCaMP
     % ==========================================================
-
     fields_detect_gcamp = { ...
         'F0_gcamp_by_plane', ...
         'noise_est_gcamp_by_plane', ...
@@ -133,13 +114,12 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
         'recording_keep_gcamp_by_plane', ...
         'isort1_gcamp_by_plane', ...
         'isort2_gcamp_by_plane', ...
+        'isort_motion_gcamp_by_plane', ...
         'Sm_gcamp_by_plane' ...
     };
-
     % ==========================================================
     % Detection fields electroporated
     % ==========================================================
-
     fields_detect_electroporated = { ...
         'F0_electroporated_by_plane', ...
         'noise_est_electroporated_by_plane', ...
@@ -155,13 +135,12 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
         'recording_keep_electroporated_by_plane', ...
         'isort1_electroporated_by_plane', ...
         'isort2_electroporated_by_plane', ...
+        'isort_motion_electroporated_by_plane', ...
         'Sm_electroporated_by_plane' ...
     };
-
     % ==========================================================
     % Detection fields combined
     % ==========================================================
-
     fields_detect_combined = { ...
         'F0_combined_by_plane', ...
         'noise_est_combined_by_plane', ...
@@ -177,10 +156,9 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
         'recording_keep_combined_by_plane', ...
         'isort1_combined_by_plane', ...
         'isort2_combined_by_plane', ...
+        'isort_motion_combined_by_plane', ...
         'Sm_combined_by_plane' ...
     };
-
-
     % ==========================================================
     % Motion temporelle utilisee par le Viewer
     %
@@ -189,60 +167,44 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
     %
     % bad_segs_group est l'unique segmentation des mauvaises frames.
     % ==========================================================
-
     viewer_motion_fields = { ...
         'deviation_group', ...
         'bad_segs_group', ...
         'motion_energy_group', ...
         'speed_active_group' ...
     };
-
-
     % ==========================================================
     % CLEAR EXISTING PEAK-DETECTION OUTPUTS
     % ==========================================================
-
     if clear_outputs_requested
-
         fprintf('\n');
         fprintf('============================================\n');
         fprintf('CLEARING EXISTING PEAK-DETECTION OUTPUTS\n');
         fprintf('Animal: %s\n', char(string(animal)));
         fprintf('============================================\n');
-
         if process_electroporated_combined
-
             branches_to_clear = { ...
                 'gcamp', ...
                 'electroporated', ...
                 'combined'};
-
         else
-
             branches_to_clear = { ...
                 'gcamp'};
         end
-
         clear_detection_outputs( ...
             gcamp_root_folders, ...
             branches_to_clear, ...
             fields_detect_gcamp, ...
             fields_detect_electroporated, ...
             fields_detect_combined);
-
         % ======================================================
         % Clear memory
         % ======================================================
-
         if isfield(data,'gcamp_plane')
-
             for f = 1:numel(fields_detect_gcamp)
-
                 fn = ...
                     fields_detect_gcamp{f};
-
                 if isfield(data.gcamp_plane,fn)
-
                     if startsWith(fn,'selection_summary_')
                         % Garder les decisions precedentes comme reference.
                         data.gcamp_plane.(fn) = ...
@@ -255,17 +217,12 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 end
             end
         end
-
         if process_electroporated_combined && ...
                 isfield(data,'electroporated_plane')
-
             for f = 1:numel(fields_detect_electroporated)
-
                 fn = ...
                     fields_detect_electroporated{f};
-
                 if isfield(data.electroporated_plane,fn)
-
                     if startsWith(fn,'selection_summary_')
                         data.electroporated_plane.(fn) = ...
                             strip_selection_summary_temporal_fields( ...
@@ -277,17 +234,12 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 end
             end
         end
-
         if process_electroporated_combined && ...
                 isfield(data,'combined_plane')
-
             for f = 1:numel(fields_detect_combined)
-
                 fn = ...
                     fields_detect_combined{f};
-
                 if isfield(data.combined_plane,fn)
-
                     if startsWith(fn,'selection_summary_')
                         data.combined_plane.(fn) = ...
                             strip_selection_summary_temporal_fields( ...
@@ -299,31 +251,25 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 end
             end
         end
-
         fprintf( ...
             'Existing peak-detection outputs cleared.\n\n');
     end
-
     % ==========================================================
     % Initialize branches
     % ==========================================================
-
     data = ...
         init_detection_branch_if_needed( ...
             data, ...
             'gcamp_plane', ...
             numFolders, ...
             fields_detect_gcamp);
-
     if process_electroporated_combined
-
         data = ...
             init_detection_branch_if_needed( ...
                 data, ...
                 'electroporated_plane', ...
                 numFolders, ...
                 fields_detect_electroporated);
-
         data = ...
             init_detection_branch_if_needed( ...
                 data, ...
@@ -331,8 +277,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 numFolders, ...
                 fields_detect_combined);
     end
-
-
     % Decision independante POUR CHAQUE PLAN, sans toucher a DF/isort.
     if ~isfield(data,'recording_keep_group') || ...
             ~iscell(data.recording_keep_group)
@@ -340,150 +284,109 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
     elseif numel(data.recording_keep_group) < numFolders
         data.recording_keep_group{numFolders} = [];
     end
-
     % ==========================================================
     % Existing-detection mode
     % ==========================================================
-
     processing_mode = ...
         lower( ...
             strtrim( ...
                 char(string(peak_detection_mode))));
-
     global_existing_detection_action = '';
-
     switch processing_mode
-
         case 'viewer'
-
             global_existing_detection_action = ...
                 'viewer';
-
         case 'load_only'
-
             global_existing_detection_action = ...
                 'load_only';
-
         otherwise
-
             processing_mode = ...
                 'global';
     end
-
     % ==========================================================
     % Outputs flags
     % ==========================================================
-
     has_new_saved = ...
         logical(clear_outputs_requested);
-
     modified_planes = ...
         cell( ...
             numFolders, ...
             1);
-
     % ==========================================================
     % RECORDINGS
     % ==========================================================
-
     for m = 1:numFolders
-
         % ======================================================
         % VIEWER SCOPE : skip non-selected recordings
         % ======================================================
-
         if strcmp(processing_mode,'viewer') && ...
                 ~viewer_recording_mask(m)
-
             modified_planes{m} = [];
             continue;
         end
-
         has_new_gcamp_group = false;
         has_new_electroporated_group = false;
         has_new_combined_group = false;
         % ======================================================
         % Recording information
         % ======================================================
-
         current_output_folder = '';
-
         if m <= numel(current_output_folders) && ...
                 ~isempty(current_output_folders{m})
-
             current_output_folder = ...
                 current_output_folders{m};
         end
-
         date_m = ...
             current_dates{m};
-
         age_m = ...
             current_ages{m};
-
         record_label_m = ...
             sprintf( ...
                 '%s - %s', ...
                 string(animal), ...
                 string(date_m));
-
         sampling_rate_plane_m = ...
             sampling_rate_plane{m};
-
         sync_frames_m = ...
             synchronous_frames_group{m};
-
         metadata_m = ...
             get_metadata_for_record( ...
                 metadata, ...
                 m);
-
         gcamp_suite2p_folders_m = ...
             current_gcamp_suite2p_folders{m};
-
         % ======================================================
         % Camera folder
         % ======================================================
-
         current_camera_folder_m = '';
-
         if m <= numel(current_camera_folders) && ...
                 ~isempty(current_camera_folders{m})
-
             current_camera_folder_m = ...
                 current_camera_folders{m};
         end
-
         % ======================================================
         % Metadata
         % ======================================================
-
         if ~isfield(metadata_m,'gcamp_plane') || ...
                 isempty(metadata_m.gcamp_plane)
-
             error( ...
                 'GCaMP metadata missing for group %d.', ...
                 m);
         end
-
         metadata_gcamp_m = ...
             metadata_m.gcamp_plane;
-
         if ~isfield(metadata_gcamp_m,'NumPlanes') || ...
                 isempty(metadata_gcamp_m.NumPlanes)
-
             error( ...
                 'GCaMP metadata missing NumPlanes for group %d.', ...
                 m);
         end
-
         nPlanes = ...
             max( ...
                 1, ...
                 round( ...
                     double( ...
                         metadata_gcamp_m.NumPlanes)));
-
         % ======================================================
         % Global frame rate
         %
@@ -492,36 +395,27 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
         %   motion
         %   stim
         % ======================================================
-
         sampling_rate_motion_m = ...
             sampling_rate_plane_m * ...
             nPlanes;
-
         % ======================================================
         % Modified planes
         % ======================================================
-
         if clear_outputs_requested
-
             modified_planes{m} = ...
                 true( ...
                     1, ...
                     nPlanes);
-
         else
-
             modified_planes{m} = ...
                 false( ...
                     1, ...
                     nPlanes);
         end
-
         % ======================================================
         % Initialize plane slots
         % ======================================================
-
         for f = 1:numel(fields_detect_gcamp)
-
             data = ...
                 ensure_branch_plane_cell( ...
                     data, ...
@@ -530,11 +424,8 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     m, ...
                     nPlanes);
         end
-
         if process_electroporated_combined
-
             for f = 1:numel(fields_detect_electroporated)
-
                 data = ...
                     ensure_branch_plane_cell( ...
                         data, ...
@@ -543,9 +434,7 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         m, ...
                         nPlanes);
             end
-
             for f = 1:numel(fields_detect_combined)
-
                 data = ...
                     ensure_branch_plane_cell( ...
                         data, ...
@@ -555,61 +444,52 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         nPlanes);
             end
         end
-
         % ======================================================
         % Mean images
         % ======================================================
-
         if m <= numel(meanImgs_gcamp) && ...
                 ~isempty(meanImgs_gcamp{m})
-
             meanImgs_m = ...
                 meanImgs_gcamp{m};
-
         else
-
             meanImgs_m = ...
                 cell(nPlanes,1);
         end
-
         % ======================================================
         % TSeries
         % ======================================================
-
         if m <= numel(current_gcamp_TSeries_path) && ...
                 ~isempty(current_gcamp_TSeries_path{m})
-
             TSeries_m = ...
                 current_gcamp_TSeries_path{m};
-
         else
-
             TSeries_m = '';
         end
-
         % ======================================================
-        % Commentaire du recording : correspondance DATE + TSeries GCaMP.
-        % Le tableau a deja ete filtre sur Type/Line/Animal par l'appelant.
-        % Un commentaire vide dans recap_all_animal est intentionnel.
+        % RECAP : garantir UNE LIGNE PAR PLAN pour ce recording.
+        %
+        % Le recap a deja ete filtre sur Type/Line/Animal par l'appelant.
+        % La premiere ligne du bloc conserve Line/Animal/Date/TSeries/Comment.
+        % Les lignes suivantes laissent ces informations vides et ne font
+        % varier que Plane / recording_keep / comment_saved.
         % ======================================================
-
         recap_comment_m = '';
         recap_row_m = [];
-
-        % recap_all_animal est le 21e argument et fait partie de la
-        % signature actuelle de la fonction. Ne pas utiliser de test nargin
-        % ici : l'ancien `nargin >= 22` rendait ce bloc inatteignable.
         if istable(recap_all_animal) && ...
                 all(ismember({'Date','TSeries'}, ...
                              recap_all_animal.Properties.VariableNames)) && ...
                 ~isempty(TSeries_m)
-
+            [recap_all_animal, recap_row_m] = ...
+                ensure_recap_recording_plane_rows( ...
+                    recap_all_animal, ...
+                    date_m, ...
+                    TSeries_m, ...
+                    nPlanes);
             [recap_comment_m, recap_row_m] = ...
                 get_recap_comment_for_record( ...
                     recap_all_animal, ...
                     date_m, ...
                     TSeries_m);
-
             if isempty(recap_row_m)
                 fprintf( ...
                     ['%s : aucune ligne recap associee au TSeries ' ...
@@ -617,7 +497,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     record_label_m, ...
                     char(string(date_m)), ...
                     get_tseries_basename(TSeries_m));
-
             elseif isempty(strtrim(recap_comment_m))
                 fprintf( ...
                     ['%s : aucun commentaire recap associe au TSeries ' ...
@@ -627,18 +506,14 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     get_tseries_basename(TSeries_m));
             end
         end
-
         % ======================================================
         % STIM
         % ======================================================
-
         stim_frames_m = [];
         first_stim_frame_global = [];
-
         if isfield(data,'stim') && ...
                 isfield(data.stim,'stim_protocol_group') && ...
                 numel(data.stim.stim_protocol_group) >= m
-
             % --------------------------------------------------
             % Frame reference for stimulation events
             %
@@ -651,101 +526,73 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
             % here as already expressed in FRAMES (no time->frame
             % conversion is applied).
             % --------------------------------------------------
-
             stim_frames_tmp = [];
-
             if isfield(data.stim,'stim_frames_log_group') && ...
                     numel(data.stim.stim_frames_log_group) >= m && ...
                     ~isempty(data.stim.stim_frames_log_group{m})
-
                 stim_frames_tmp = ...
                     data.stim.stim_frames_log_group{m};
-
             elseif isfield(data.stim,'stim_times_group') && ...
                     numel(data.stim.stim_times_group) >= m && ...
                     ~isempty(data.stim.stim_times_group{m})
-
                 stim_frames_tmp = ...
                     data.stim.stim_times_group{m};
             end
-
             stim_protocol_tmp = ...
                 data.stim.stim_protocol_group{m};
-
             if ~isempty(stim_frames_tmp) && ...
                     ~isempty(stim_protocol_tmp)
-
                 stim_frames_tmp = ...
                     stim_frames_tmp(:);
-
                 stim_protocol_tmp = ...
                     stim_protocol_tmp(:);
-
                 n = ...
                     min( ...
                         numel(stim_frames_tmp), ...
                         numel(stim_protocol_tmp));
-
                 stim_frames_tmp = ...
                     stim_frames_tmp(1:n);
-
                 stim_protocol_tmp = ...
                     stim_protocol_tmp(1:n);
-
                 stim_frames_m = ...
                     stim_frames_tmp( ...
                         stim_protocol_tmp == 0);
             end
         end
-
         % ======================================================
         % First stimulation in GLOBAL frame reference
         % ======================================================
-
         if ~isempty(stim_frames_m)
-
             stim_tmp = ...
                 double( ...
                     stim_frames_m(:));
-
             stim_tmp = ...
                 stim_tmp( ...
                     isfinite(stim_tmp));
-
             if ~isempty(stim_tmp)
-
                 first_stim_frame_global = ...
                     round( ...
                         min(stim_tmp));
             end
         end
-
         % ======================================================
         % Recording root
         % ======================================================
-
         outdir_m = '';
-
         if m <= numel(gcamp_root_folders) && ...
                 ~isempty(gcamp_root_folders{m})
-
             outdir_m = ...
                 gcamp_root_folders{m};
         end
-
         if isstring(outdir_m)
-
             outdir_m = ...
                 char(outdir_m);
         end
-
         if isempty(outdir_m) || ...
                 ~ischar(outdir_m)
-
             fprintf( ...
                 '%s: dossier gcamp_root invalide.\n', ...
                 record_label_m);
-
             % Retourner aussi les statuts deja presents en memoire si ce
             % recording ne peut pas etre traite faute de dossier.
             if ~isempty(recap_row_m)
@@ -755,37 +602,28 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
             end
             continue;
         end
-
         if exist(outdir_m,'dir') ~= 7
-
             mkdir(outdir_m);
         end
-
         % ======================================================
         % Result files
         % ======================================================
-
         filePath_gcamp = ...
             fullfile( ...
                 outdir_m, ...
                 'results_gcamp.mat');
-
         filePath_electroporated = ...
             fullfile( ...
                 outdir_m, ...
                 'results_electroporated.mat');
-
         filePath_combined = ...
             fullfile( ...
                 outdir_m, ...
                 'results_combined.mat');
-
         filePath_motion = ...
             fullfile( ...
                 outdir_m, ...
                 'results_motion.mat');
-
-
         % ======================================================
         % Load GCaMP detection fields selectively
         %
@@ -793,7 +631,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
         % variables are requested. Once the core is already present,
         % legitimately-empty optional outputs do not trigger reloads.
         % ======================================================
-
         fields_to_load_gcamp = ...
             get_branch_fields_to_load( ...
                 data, ...
@@ -801,21 +638,16 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 fields_detect_gcamp, ...
                 m, ...
                 nPlanes);
-
         if ~isempty(fields_to_load_gcamp)
-
             if exist(filePath_gcamp,'file') == 2
-
                 fprintf( ...
                     ['%s : chargement sélectif de results_gcamp.mat ' ...
                      '(mémoire incomplète).\n'], ...
                     record_label_m);
-
                 loaded_gcamp = ...
                     load_available_variables_peak_detection( ...
                         filePath_gcamp, ...
                         fields_to_load_gcamp);
-
                 data = ...
                     merge_loaded_branch_into_data( ...
                         data, ...
@@ -824,28 +656,21 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         fields_to_load_gcamp, ...
                         m, ...
                         nPlanes);
-
             else
-
                 fprintf( ...
                     '%s : results_gcamp.mat absent.\n', ...
                     record_label_m);
             end
-
         else
-
             fprintf( ...
                 ['%s : données GCaMP déjà complètes en mémoire, ' ...
                  'pas de reload.\n'], ...
                 record_label_m);
         end
-
         % ======================================================
         % Load Electroporated / Combined selectively
         % ======================================================
-
         if process_electroporated_combined
-
             fields_to_load_electroporated = ...
                 get_branch_fields_to_load( ...
                     data, ...
@@ -853,15 +678,12 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     fields_detect_electroporated, ...
                     m, ...
                     nPlanes);
-
             if ~isempty(fields_to_load_electroporated) && ...
                     exist(filePath_electroporated,'file') == 2
-
                 loaded_electroporated = ...
                     load_available_variables_peak_detection( ...
                         filePath_electroporated, ...
                         fields_to_load_electroporated);
-
                 data = ...
                     merge_loaded_branch_into_data( ...
                         data, ...
@@ -871,7 +693,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         m, ...
                         nPlanes);
             end
-
             fields_to_load_combined = ...
                 get_branch_fields_to_load( ...
                     data, ...
@@ -879,15 +700,12 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     fields_detect_combined, ...
                     m, ...
                     nPlanes);
-
             if ~isempty(fields_to_load_combined) && ...
                     exist(filePath_combined,'file') == 2
-
                 loaded_combined = ...
                     load_available_variables_peak_detection( ...
                         filePath_combined, ...
                         fields_to_load_combined);
-
                 data = ...
                     merge_loaded_branch_into_data( ...
                         data, ...
@@ -898,13 +716,11 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         nPlanes);
             end
         end
-
         % Nettoyer les summaries deja en memoire, meme lorsque le
         % chargement selectif ne relit aucun champ depuis le disque.
         % Conserver toutes les decisions pour la nouvelle detection.
         data = sanitize_record_selection_summaries( ...
             data,m,nPlanes,process_electroporated_combined);
-
         % ======================================================
         % Motion inputs
         %
@@ -912,20 +728,16 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
         % load_or_process_motion. Cette fonction ne lit aucun fichier
         % motion et ne recalcule aucun artefact.
         % ======================================================
-
         % Camera motion : une valeur par acquisition.
         speed_active_group = get_motion_group_or_empty( ...
             data,'speed_active_group',m);
         motion_energy_group = get_motion_group_or_empty( ...
             data,'motion_energy_group',m);
-
         % Les artefacts Suite2p sont, eux, recuperes plus bas plan par plan :
         %   data.motion.deviation_group{m}{p}
         %   data.motion.bad_segs_group{m}{p}
-
         % Le tuner travaille sur les valeurs motion deja preparees.
         behavior_frame_limit_m = [];
-
         % Restaurer les decisions plan par plan, egalement en load_only.
         % L'ancien format scalaire est migre en une seule fois, en
         % privilegiant les statuts deja enregistres pour chaque plan.
@@ -934,99 +746,70 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
             data.recording_keep_group{m}{pp} = ...
                 get_recording_keep_for_plane(data,m,pp);
         end
-
         % ======================================================
         % PLANES
         % ======================================================
-
         for p = 1:nPlanes
-
             has_new_gcamp_plane = false;
             has_new_electroporated_plane = false;
             has_new_combined_plane = false;
-
             % ==================================================
             % Output folder
             % ==================================================
-
             gcamp_output_folder_p = '';
-
             if m <= numel(gcamp_output_folders)
-
                 current_recording_outputs = ...
                     gcamp_output_folders{m};
-
                 if ischar(current_recording_outputs) || ...
                         isstring(current_recording_outputs)
-
                     current_recording_outputs = ...
                         cellstr(current_recording_outputs);
                 end
-
                 if iscell(current_recording_outputs) && ...
                         p <= numel(current_recording_outputs) && ...
                         ~isempty(current_recording_outputs{p})
-
                     gcamp_output_folder_p = ...
                         current_recording_outputs{p};
                 end
             end
-
             if isstring(gcamp_output_folder_p)
-
                 gcamp_output_folder_p = ...
                     char(gcamp_output_folder_p);
             end
-
             if isempty(gcamp_output_folder_p) || ...
                     ~ischar(gcamp_output_folder_p)
-
                 fprintf( ...
                     '%s - plane %d: output folder absent.\n', ...
                     record_label_m, ...
                     p);
-
                 continue;
             end
-
             if exist(gcamp_output_folder_p,'dir') ~= 7
-
                 mkdir(gcamp_output_folder_p);
             end
-
             % ==================================================
             % Suite2p folder
             % ==================================================
-
             gcamp_suite2p_folder = '';
-
             if iscell(gcamp_suite2p_folders_m) && ...
                     numel(gcamp_suite2p_folders_m) >= p && ...
                     ~isempty(gcamp_suite2p_folders_m{p})
-
                 gcamp_suite2p_folder = ...
                     gcamp_suite2p_folders_m{p};
             end
-
             while iscell(gcamp_suite2p_folder)
-
                 if isempty(gcamp_suite2p_folder)
-
                     gcamp_suite2p_folder = '';
                     break;
                 end
-
                 gcamp_suite2p_folder = ...
                     gcamp_suite2p_folder{1};
             end
-
             % ==================================================
             % Branch
             % ==================================================
-
             use_combined_this_plane = ...
                 process_electroporated_combined;
-
             stat_in = ...
                 get_branch_plane_or_empty( ...
                     data, ...
@@ -1034,7 +817,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     'stat_by_plane', ...
                     m, ...
                     p);
-
             iscell_idx = ...
                 get_branch_plane_or_empty( ...
                     data, ...
@@ -1042,7 +824,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     'iscell_idx_gcamp_by_plane', ...
                     m, ...
                     p);
-
             ops_in = ...
                 get_branch_plane_or_empty( ...
                     data, ...
@@ -1050,13 +831,10 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     'ops_suite2p_by_plane', ...
                     m, ...
                     p);
-
             % ==================================================
             % Combined
             % ==================================================
-
             if use_combined_this_plane
-
                 F_in = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1064,7 +842,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         'F_combined_by_plane', ...
                         m, ...
                         p);
-
                 masks_in = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1072,7 +849,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         'mask_combined_by_plane', ...
                         m, ...
                         p);
-
                 outlines_x_in = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1080,7 +856,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         'outlines_x_combined_by_plane', ...
                         m, ...
                         p);
-
                 outlines_y_in = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1088,7 +863,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         'outlines_y_combined_by_plane', ...
                         m, ...
                         p);
-
                 electroporated_indices_in = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1096,7 +870,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         'electroporated_indices_combined_by_plane', ...
                         m, ...
                         p);
-
                 % ==================================================
                 % Combined absent -> GCaMP
                 %
@@ -1108,7 +881,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 % complet sera recharge depuis results_combined.mat avant
                 % l'appel du tuner.
                 % ==================================================
-
                 combined_detection_available = ...
                     has_existing_detection_new( ...
                         data, ...
@@ -1116,13 +888,10 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         'DF_combined_by_plane', ...
                         m, ...
                         p);
-
                 if isempty(F_in) && ...
                         ~combined_detection_available
-
                     use_combined_this_plane = ...
                         false;
-
                     F_in = ...
                         get_branch_plane_or_empty( ...
                             data, ...
@@ -1130,7 +899,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                             'F_gcamp_by_plane', ...
                             m, ...
                             p);
-
                     masks_in = ...
                         get_branch_plane_or_empty( ...
                             data, ...
@@ -1138,7 +906,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                             'gcamp_mask_by_plane', ...
                             m, ...
                             p);
-
                     outlines_x_in = ...
                         get_branch_plane_or_empty( ...
                             data, ...
@@ -1146,7 +913,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                             'outlines_gcampx_by_plane', ...
                             m, ...
                             p);
-
                     outlines_y_in = ...
                         get_branch_plane_or_empty( ...
                             data, ...
@@ -1154,18 +920,14 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                             'outlines_gcampy_by_plane', ...
                             m, ...
                             p);
-
                     electroporated_indices_in = [];
-
                     fprintf( ...
                         ['%s - plane %d: combined absent -> ' ...
                          'utilisation de F_gcamp.\n'], ...
                         record_label_m, ...
                         p);
                 end
-
             else
-
                 F_in = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1173,7 +935,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         'F_gcamp_by_plane', ...
                         m, ...
                         p);
-
                 masks_in = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1181,7 +942,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         'gcamp_mask_by_plane', ...
                         m, ...
                         p);
-
                 outlines_x_in = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1189,7 +949,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         'outlines_gcampx_by_plane', ...
                         m, ...
                         p);
-
                 outlines_y_in = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1197,85 +956,58 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         'outlines_gcampy_by_plane', ...
                         m, ...
                         p);
-
                 electroporated_indices_in = [];
             end
-
             % ==================================================
             % Detection branch
             % ==================================================
-
             if use_combined_this_plane
-
                 cell_type = ...
                     'combined';
-
                 detection_branch = ...
                     'combined_plane';
-
                 valid_field = ...
                     'valid_combined_cells_by_plane';
-
                 Acttmp2_field = ...
                     'Acttmp2_combined_by_plane';
-
                 Raster_field = ...
                     'Raster_combined_by_plane';
-
                 thresholds_field = ...
                     'thresholds_combined_by_plane';
-
                 DF_field = ...
                     'DF_combined_by_plane';
-
                 DF_raw_field = ...
                     'DF_raw_combined_by_plane';
-
                 F0_field = ...
                     'F0_combined_by_plane';
-
                 noise_field = ...
                     'noise_est_combined_by_plane';
-
                 selection_summary_field = ...
                     'selection_summary_combined_by_plane';
-
             else
-
                 cell_type = ...
                     'gcamp';
-
                 detection_branch = ...
                     'gcamp_plane';
-
                 valid_field = ...
                     'valid_gcamp_cells_by_plane';
-
                 Acttmp2_field = ...
                     'Acttmp2_gcamp_by_plane';
-
                 Raster_field = ...
                     'Raster_gcamp_by_plane';
-
                 thresholds_field = ...
                     'thresholds_gcamp_by_plane';
-
                 DF_field = ...
                     'DF_gcamp_by_plane';
-
                 DF_raw_field = ...
                     'DF_raw_gcamp_by_plane';
-
                 F0_field = ...
                     'F0_gcamp_by_plane';
-
                 noise_field = ...
                     'noise_est_gcamp_by_plane';
-
                 selection_summary_field = ...
                     'selection_summary_gcamp_by_plane';
             end
-
             % Tri sauvegarde du MEME referentiel que le DF charge.
             % Viewer : afficher l'ordre sauvegarde sans recalcul,
             % sauf si confirmation explicite (tri du DF final dans le tuner).
@@ -1283,9 +1015,10 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 ['isort1_' cell_type '_by_plane'],m,p);
             isort2_saved = get_branch_plane_or_empty(data,detection_branch, ...
                 ['isort2_' cell_type '_by_plane'],m,p);
+            isort_motion_saved = get_branch_plane_or_empty(data,detection_branch, ...
+                ['isort_motion_' cell_type '_by_plane'],m,p);
             Sm_saved = get_branch_plane_or_empty(data,detection_branch, ...
                 ['Sm_' cell_type '_by_plane'],m,p);
-
             has_detection_plane = ...
                 has_existing_detection_new( ...
                     data, ...
@@ -1293,58 +1026,40 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     DF_field, ...
                     m, ...
                     p);
-
             % ==================================================
             % Viewer / Load-only
             % ==================================================
-
             viewer_mode_requested_plane = ...
                 false;
-
             load_only_plane = ...
                 false;
-
             if has_detection_plane
-
                 if isempty(global_existing_detection_action)
-
                     global_existing_detection_action = ...
                         ask_existing_detection_action_global( ...
                             record_label_m);
                 end
-
                 switch global_existing_detection_action
-
                     case 'viewer'
-
                         viewer_mode_requested_plane = ...
                             true;
-
                     case 'load_only'
-
                         load_only_plane = ...
                             true;
                 end
             end
-
             % ==================================================
             % Mean image
             % ==================================================
-
             if numel(meanImgs_m) >= p
-
                 meanImg = ...
                     meanImgs_m{p};
-
             else
-
                 meanImg = [];
             end
-
             % ==================================================
             % Saved detection
             % ==================================================
-
             Acttmp2_saved = [];
             Raster_saved = [];
             thresholds_saved = [];
@@ -1354,7 +1069,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
             F0_saved = [];
             noise_est_saved = [];
             selection_summary_saved = [];
-
             viewer_mode = ...
                 viewer_mode_requested_plane && ...
                 has_existing_detection_new( ...
@@ -1363,7 +1077,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     DF_field, ...
                     m, ...
                     p);
-
             % ==================================================
             % VIEWER : charger directement les resultats sauvegardes
             %
@@ -1371,33 +1084,23 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
             % AVANT tout crop. Le Viewer les recharge donc directement
             % depuis results_*.mat, sans comparaison de taille avec F.
             % ==================================================
-
             if viewer_mode
-
                 if use_combined_this_plane
-
                     viewer_filePath = ...
                         filePath_combined;
-
                     viewer_fields = ...
                         fields_detect_combined;
-
                 else
-
                     viewer_filePath = ...
                         filePath_gcamp;
-
                     viewer_fields = ...
                         fields_detect_gcamp;
                 end
-
                 if exist(viewer_filePath,'file') == 2
-
                     loaded_viewer = ...
                         load_available_variables_peak_detection( ...
                             viewer_filePath, ...
                             viewer_fields);
-
                     data = ...
                         merge_loaded_branch_into_data( ...
                             data, ...
@@ -1407,7 +1110,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                             m, ...
                             nPlanes, ...
                             p);
-
                     isort1_saved = ...
                         get_branch_plane_or_empty( ...
                             data, ...
@@ -1415,7 +1117,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                             ['isort1_' cell_type '_by_plane'], ...
                             m, ...
                             p);
-
                     isort2_saved = ...
                         get_branch_plane_or_empty( ...
                             data, ...
@@ -1423,7 +1124,13 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                             ['isort2_' cell_type '_by_plane'], ...
                             m, ...
                             p);
-
+                    isort_motion_saved = ...
+                        get_branch_plane_or_empty( ...
+                            data, ...
+                            detection_branch, ...
+                            ['isort_motion_' cell_type '_by_plane'], ...
+                            m, ...
+                            p);
                     Sm_saved = ...
                         get_branch_plane_or_empty( ...
                             data, ...
@@ -1431,9 +1138,7 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                             ['Sm_' cell_type '_by_plane'], ...
                             m, ...
                             p);
-
                 else
-
                     warning( ...
                         ['%s - plane %d: Viewer : fichier results absent : %s'], ...
                         record_label_m, ...
@@ -1441,7 +1146,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         viewer_filePath);
                 end
             end
-
             % ==================================================
             % VIEWER : restaurer uniquement les donnees motion
             % effectivement utilisees par l'interface.
@@ -1456,9 +1160,7 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
             %   - motion_energy_group
             %   - speed_active_group
             % ==================================================
-
             if viewer_mode
-
                 [data, motion_reloaded_for_viewer] = ...
                     restore_viewer_motion_from_results( ...
                         data, ...
@@ -1466,15 +1168,12 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         p, ...
                         filePath_motion, ...
                         viewer_motion_fields);
-
                 if motion_reloaded_for_viewer
-
                     speed_active_group = ...
                         get_motion_group_or_empty( ...
                             data, ...
                             'speed_active_group', ...
                             m);
-
                     motion_energy_group = ...
                         get_motion_group_or_empty( ...
                             data, ...
@@ -1482,16 +1181,14 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                             m);
                 end
             end
-
             % ==================================================
-            % Migration automatique du selection_summary
+            % Initialisation du nouveau format du selection_summary
             % ==================================================
             % Capturer d'abord un éventuel recording_keep legacy : il sera
             % déplacé vers son champ dédié avant suppression de l'ancien
             % contenu du summary.
             recording_keep_saved = ...
                 get_recording_keep_for_plane(data,m,p);
-
             selection_summary_raw = ...
                 get_branch_plane_or_empty( ...
                     data, ...
@@ -1499,9 +1196,7 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     selection_summary_field, ...
                     m, ...
                     p);
-
             if viewer_mode
-
                 % En Viewer, le referentiel cellulaire vient uniquement du
                 % DF sauvegarde complet. F est charge comme reserve brute,
                 % mais ne pilote jamais la taille de l'interface.
@@ -1512,39 +1207,30 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         DF_field, ...
                         m, ...
                         p);
-
                 if isempty(DF_summary_reference)
-
                     error( ...
                         'run_gcamp_peak_detection:MissingViewerDF', ...
                         ['%s - plane %d: DF sauvegarde absent en Viewer.'], ...
                         record_label_m, ...
                         p-1);
                 end
-
                 nCells_summary = ...
                     size(DF_summary_reference,1);
-
             else
-
                 nCells_summary = ...
                     size(F_in,1);
             end
-
             [selection_summary_saved,summary_migrated] = ...
                 normalize_selection_summary_run( ...
                     selection_summary_raw, ...
                     nCells_summary);
-
             data.(detection_branch).(selection_summary_field){m}{p} = ...
                 selection_summary_saved;
-
             if use_combined_this_plane
                 selection_summary_file = filePath_combined;
             else
                 selection_summary_file = filePath_gcamp;
             end
-
             if summary_migrated
                 save_selection_summary_plane( ...
                     selection_summary_file, ...
@@ -1552,7 +1238,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     selection_summary_saved, ...
                     p, ...
                     nPlanes);
-
                 if ~isempty(recording_keep_saved)
                     data = save_recording_keep_for_plane( ...
                         data,m,p,nPlanes,recording_keep_saved, ...
@@ -1560,10 +1245,8 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         filePath_combined,process_electroporated_combined);
                 end
             end
-
             if viewer_mode || ...
                     load_only_plane
-
                 valid_cells_saved = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1571,7 +1254,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         valid_field, ...
                         m, ...
                         p);
-
                 Acttmp2_saved = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1579,7 +1261,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         Acttmp2_field, ...
                         m, ...
                         p);
-
                 Raster_saved = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1587,7 +1268,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         Raster_field, ...
                         m, ...
                         p);
-
                 thresholds_saved = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1595,7 +1275,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         thresholds_field, ...
                         m, ...
                         p);
-
                 DF_sg_saved = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1603,7 +1282,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         DF_field, ...
                         m, ...
                         p);
-
                 DF_raw_saved = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1611,7 +1289,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         DF_raw_field, ...
                         m, ...
                         p);
-
                 F0_saved = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1619,7 +1296,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         F0_field, ...
                         m, ...
                         p);
-
                 noise_est_saved = ...
                     get_branch_plane_or_empty( ...
                         data, ...
@@ -1627,7 +1303,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         noise_field, ...
                         m, ...
                         p);
-
                 % ==================================================
                 % VIEWER : CHARGER F COMPLET D'OFFICE
                 %
@@ -1639,9 +1314,7 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 % La taille attendue est imposee par DF_sg_saved. Un F
                 % croppe/filtre ne peut donc jamais etre accepte en silence.
                 % ==================================================
-
                 if viewer_mode
-
                     if use_combined_this_plane
                         viewer_F_field = ...
                             'F_combined_by_plane';
@@ -1649,7 +1322,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         viewer_F_field = ...
                             'F_gcamp_by_plane';
                     end
-
                     F_in = ...
                         load_complete_viewer_fluorescence( ...
                             viewer_filePath, ...
@@ -1660,24 +1332,19 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                             F_in, ...
                             record_label_m);
                 end
-
                 % Existing full-length peaks, sorting and traces were
                 % already retrieved from data, or selectively loaded once
                 % from results_*.mat at recording entry. Never recompute
                 % them just because the Viewer opens.
-
                 % ==================================================
                 % Load only
                 % ==================================================
-
                 if load_only_plane
-
                     fprintf( ...
                         ['%s - plane %d: existing detection ' ...
                          'loaded only.\n'], ...
                         record_label_m, ...
                         p);
-
                     call_random_peak_preview( ...
                         valid_cells_saved, ...
                         DF_sg_saved, ...
@@ -1697,47 +1364,36 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         p, ...
                         record_label_m, ...
                         modified_planes{m}(p));
-
                     % results_*.mat reste complet ; data ne conserve que
                     % les cellules retenues.
                     data = filter_detection_data_to_valid_cells( ...
                         data,m,p,process_electroporated_combined);
-
                     if ~include_stims
                         data = crop_detection_data_for_plane( ...
                             data,m,p,nPlanes,first_stim_frame_global, ...
                             sync_frames_m,process_electroporated_combined);
                     end
-
                     continue;
                 end
             end
-
             % ==================================================
             % COMPLETE temporal inputs for peak_detection_tuner.
             % No calcium, motion or bad-frame crop before the tuner.
             % ==================================================
-
             F_view = F_in;
-
             % Artefacts Suite2p du PLAN COURANT uniquement.
             % Aucun fallback vers les artefacts d'un autre plan.
             bad_segs = ...
                 get_motion_plane_or_empty( ...
                     data,'bad_segs_group',m,p);
-
             deviation = ...
                 get_motion_plane_or_empty( ...
                     data,'deviation_group',m,p);
-
             % Motion camera : commune a l'acquisition.
             motion_energy = ...
                 motion_energy_group;
-
             if viewer_mode
-
                 if isempty(DF_sg_saved)
-
                     error( ...
                         'run_gcamp_peak_detection:MissingViewerDF', ...
                         ['%s - plane %d: Viewer impossible, ' ...
@@ -1745,12 +1401,9 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         record_label_m, ...
                         p-1);
                 end
-
             elseif isempty(F_view)
-
                 continue;
             end
-
             % ==================================================
             % Behavior frame limit
             %
@@ -1764,54 +1417,39 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
             % global_frame =
             %     p + (j-1)*nPlanes
             % ==================================================
-
             behavior_frame_limit = ...
                 behavior_frame_limit_m;
-
             if isempty(behavior_frame_limit)
-
                 if viewer_mode
-
                     % Reference temporelle du Viewer : DF sauvegarde complet.
                     nPlaneFrames = ...
                         size(DF_sg_saved,2);
-
                 else
-
                     nPlaneFrames = ...
                         size(F_view,2);
                 end
-
                 if nPlaneFrames > 0
-
                     behavior_frame_limit = ...
                         p + ...
                         (nPlaneFrames - 1) * ...
                         nPlanes;
-
                 else
-
                     behavior_frame_limit = ...
                         0;
                 end
             end
-
             % ==================================================
             % Comment
             % ==================================================
-
             % Commentaire de DETECTION (independant du recapitulatif).
             % Seul selection_summary.comment alimente le panneau editable
             % et est sauvegarde dans results_*.mat.
             comment_saved = '';
-
             if isstruct(selection_summary_saved) && ...
                     isfield(selection_summary_saved,'comment') && ...
                     ~isempty(selection_summary_saved.comment)
-
                 comment_saved = selection_summary_saved.comment;
             end
-
             % Le voyant concerne exclusivement le plan courant.
             % Un statut d'un autre plan ne peut jamais servir de fallback.
             if isempty(recording_keep_saved)
@@ -1819,11 +1457,9 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     data,m,p);
             end
             data.recording_keep_group{m}{p} = recording_keep_saved;
-
             % ==================================================
             % Peak tuner
             % ==================================================
-
             [ ...
                 F0, ...
                 noise_est, ...
@@ -1843,7 +1479,8 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 recording_keep_modified, ...
                 isort1_plane, ...
                 isort2_plane, ...
-                Sm_plane ...
+                Sm_plane, ...
+                isort_motion_plane ...
             ] = ...
                 peak_detection_tuner( ...
                     current_type, ...
@@ -1895,8 +1532,8 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     include_stims, ...
                     stim_frames_m, ...
                     recap_comment_m, ...
-                    clear_outputs_requested);
-
+                    clear_outputs_requested, ...
+                    isort_motion_saved);
             % ==================================================
             % selected_signal = display / viewer information only
             %
@@ -1905,21 +1542,17 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
             % returned by the tuner remain in the COMBINED reference.
             % selected_signal must therefore NOT change the saved branch.
             % ==================================================
-
             if isempty(selected_signal)
-
                 if use_combined_this_plane
                     selected_signal = 'combined';
                 else
                     selected_signal = 'gcamp';
                 end
             end
-
             selected_signal = ...
                 lower( ...
                     strtrim( ...
                         char(string(selected_signal))));
-
             if isstruct(selection_summary)
                 % Summary = état global de sélection uniquement.
                 % selected_signal reste une sortie d'affichage du tuner
@@ -1927,7 +1560,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 selection_summary = ...
                     strip_selection_summary_temporal_fields(selection_summary);
             end
-
             % ==================================================
             % Random peak preview
             %
@@ -1940,7 +1572,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
             % load_only WITH an existing detection is handled earlier,
             % because peak_detection_tuner is not called in that case.
             % ==================================================
-
             % Preview the complete saved recording, including stimulations.
             call_random_peak_preview( ...
                 valid_cells, ...
@@ -1961,36 +1592,27 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 p, ...
                 record_label_m, ...
                 logical(has_new) || modified_planes{m}(p));
-
             % ==================================================
             % Comment modified
             % ==================================================
-
             if comment_modified
-
                 if use_combined_this_plane
-
                     data.combined_plane. ...
                         selection_summary_combined_by_plane{m}{p} = ...
                         selection_summary;
-
                     save_selection_summary_plane( ...
                         filePath_combined, ...
                         'selection_summary_combined_by_plane', ...
                         selection_summary, ...
                         p, ...
                         nPlanes);
-
                     comment_value = '';
-
                     if isfield( ...
                             selection_summary, ...
                             'comment')
-
                         comment_value = ...
                             selection_summary.comment;
                     end
-
                     data = ...
                         update_reconstructed_comment( ...
                             data, ...
@@ -2000,13 +1622,10 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                             filePath_gcamp, ...
                             filePath_electroporated, ...
                             nPlanes);
-
                 else
-
                     data.gcamp_plane. ...
                         selection_summary_gcamp_by_plane{m}{p} = ...
                         selection_summary;
-
                     save_selection_summary_plane( ...
                         filePath_gcamp, ...
                         'selection_summary_gcamp_by_plane', ...
@@ -2014,13 +1633,11 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         p, ...
                         nPlanes);
                 end
-
                 fprintf( ...
                     '%s - plane %d: comment saved.\n', ...
                     record_label_m, ...
                     p-1);
             end
-
             % ==================================================
             % Statut du plan courant uniquement, sans recalcul DF/isort.
             % Partage uniquement entre les populations de CE plan.
@@ -2030,7 +1647,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
             if isempty(recording_keep_current)
                 recording_keep_current = recording_keep_saved;
             end
-
             if recording_keep_modified && ~isempty(recording_keep_current)
                 data = save_recording_keep_for_plane( ...
                     data,m,p,nPlanes,recording_keep_current, ...
@@ -2039,11 +1655,9 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 fprintf('%s - plane %d: recording_keep = %d saved (no DF recompute).\n', ...
                     record_label_m,p-1,recording_keep_current);
             end
-
             % ==================================================
             % No new detection
             % ==================================================
-
             if ~has_new
                 % In Viewer, no confirmation means no results file is
                 % rewritten. The returned data still obeys include_stims.
@@ -2055,7 +1669,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 % au format historique réduit aux valid_cells.
                 data = filter_detection_data_to_valid_cells( ...
                     data,m,p,process_electroporated_combined);
-
                 if ~include_stims
                     data = crop_detection_data_for_plane( ...
                         data,m,p,nPlanes,first_stim_frame_global, ...
@@ -2063,90 +1676,72 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 end
                 continue;
             end
-
             % Synchroniser le groupe de statuts MEME si seule la selection
             % des cellules a ete confirmee (eventuellement statut []).
             if ~isempty(recording_keep_current)
                 data.recording_keep_group{m}{p} = recording_keep_current;
             end
-
             % ==================================================
             % Combined
             % ==================================================
-
             if use_combined_this_plane
-
                 has_new_combined_group = ...
                     true;
-
                 has_new_combined_plane = ...
                     true;
-
                 % Tri du DF final recalcule dans le tuner a la confirmation.
                 isort1_combined = isort1_plane;
                 isort2_combined = isort2_plane;
+                isort_motion_combined = isort_motion_plane;
                 Sm_combined = Sm_plane;
-
                 data.combined_plane. ...
                     F0_combined_by_plane{m}{p} = ...
                     F0;
-
                 data.combined_plane. ...
                     noise_est_combined_by_plane{m}{p} = ...
                     noise_est;
-
                 data.combined_plane. ...
                     valid_combined_cells_by_plane{m}{p} = ...
                     valid_cells;
-
                 data.combined_plane. ...
                     DF_combined_by_plane{m}{p} = ...
                     DF_sg;
-
                 data.combined_plane. ...
                     DF_raw_combined_by_plane{m}{p} = ...
                     DF_raw;
-
                 data.combined_plane. ...
                     Raster_combined_by_plane{m}{p} = ...
                     Raster;
-
                 data.combined_plane. ...
                     Acttmp2_combined_by_plane{m}{p} = ...
                     Acttmp2;
-
                 data.combined_plane. ...
                     MAct_combined_by_plane{m}{p} = ...
                     MAct;
-
                 data.combined_plane. ...
                     thresholds_combined_by_plane{m}{p} = ...
                     thresholds;
-
                 data.combined_plane. ...
                     opts_detection_combined_by_plane{m}{p} = ...
                     opts_det;
-
                 data.combined_plane. ...
                     selection_summary_combined_by_plane{m}{p} = ...
                     selection_summary;
-
                 data.combined_plane. ...
                     recording_keep_combined_by_plane{m}{p} = ...
                     recording_keep_current;
-
                 data.combined_plane. ...
                     isort1_combined_by_plane{m}{p} = ...
                     isort1_combined;
-
                 data.combined_plane. ...
                     isort2_combined_by_plane{m}{p} = ...
                     isort2_combined;
-
+                data.combined_plane. ...
+                    isort_motion_combined_by_plane{m}{p} = ...
+                    isort_motion_combined;
                 data.combined_plane. ...
                     Sm_combined_by_plane{m}{p} = ...
                     Sm_combined;
-
                 [ ...
                     data, ...
                     has_new_gcamp_plane, ...
@@ -2170,100 +1765,80 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                         isort1_combined, ...
                         isort2_combined, ...
                         Sm_combined, ...
+                        isort_motion_combined, ...
                         selection_summary, ...
                         recording_keep_current, ...
                         size(DF_sg,1));
-
                 has_new_gcamp_group = ...
                     has_new_gcamp_group || ...
                     has_new_gcamp_plane;
-
                 has_new_electroporated_group = ...
                     has_new_electroporated_group || ...
                     has_new_electroporated_plane;
-
             % ==================================================
             % GCaMP only
             % ==================================================
-
             else
-
                 has_new_gcamp_group = ...
                     true;
-
                 has_new_gcamp_plane = ...
                     true;
-
                 % Utiliser les trois sorties de peak_detection_tuner.
                 % Aucun nouveau raster_processing dans cette fonction.
-
                 data.gcamp_plane. ...
                     F0_gcamp_by_plane{m}{p} = ...
                     F0;
-
                 data.gcamp_plane. ...
                     noise_est_gcamp_by_plane{m}{p} = ...
                     noise_est;
-
                 data.gcamp_plane. ...
                     valid_gcamp_cells_by_plane{m}{p} = ...
                     valid_cells;
-
                 data.gcamp_plane. ...
                     DF_gcamp_by_plane{m}{p} = ...
                     DF_sg;
-
                 data.gcamp_plane. ...
                     DF_raw_gcamp_by_plane{m}{p} = ...
                     DF_raw;
-
                 data.gcamp_plane. ...
                     Raster_gcamp_by_plane{m}{p} = ...
                     Raster;
-
                 data.gcamp_plane. ...
                     Acttmp2_gcamp_by_plane{m}{p} = ...
                     Acttmp2;
-
                 data.gcamp_plane. ...
                     MAct_gcamp_by_plane{m}{p} = ...
                     MAct;
-
                 data.gcamp_plane. ...
                     thresholds_gcamp_by_plane{m}{p} = ...
                     thresholds;
-
                 data.gcamp_plane. ...
                     opts_detection_gcamp_by_plane{m}{p} = ...
                     opts_det;
-
                 data.gcamp_plane. ...
                     selection_summary_gcamp_by_plane{m}{p} = ...
                     selection_summary;
-
                 data.gcamp_plane. ...
                     recording_keep_gcamp_by_plane{m}{p} = ...
                     recording_keep_current;
-
                 data.gcamp_plane. ...
                     isort1_gcamp_by_plane{m}{p} = ...
                     isort1_plane;
-
                 data.gcamp_plane. ...
                     isort2_gcamp_by_plane{m}{p} = ...
                     isort2_plane;
-
+                data.gcamp_plane. ...
+                    isort_motion_gcamp_by_plane{m}{p} = ...
+                    isort_motion_plane;
                 data.gcamp_plane. ...
                     Sm_gcamp_by_plane{m}{p} = ...
                     Sm_plane;
             end
-
             % ==================================================
             % Save the COMPLETE detection before cropping returned data.
             % A confirmed Viewer selection may update rows/peaks but never
             % changes the time span of the recorded matrices.
             if has_new_gcamp_plane
-
                 save_branch_plane_fields( ...
                     filePath_gcamp, ...
                     data, ...
@@ -2272,17 +1847,13 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     m, ...
                     p, ...
                     nPlanes);
-
                 has_new_saved = ...
                     true;
-
                 modified_planes{m}(p) = ...
                     true;
             end
-
             if process_electroporated_combined && ...
                     has_new_electroporated_plane
-
                 save_branch_plane_fields( ...
                     filePath_electroporated, ...
                     data, ...
@@ -2291,17 +1862,13 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     m, ...
                     p, ...
                     nPlanes);
-
                 has_new_saved = ...
                     true;
-
                 modified_planes{m}(p) = ...
                     true;
             end
-
             if process_electroporated_combined && ...
                     has_new_combined_plane
-
                 save_branch_plane_fields( ...
                     filePath_combined, ...
                     data, ...
@@ -2310,14 +1877,11 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     m, ...
                     p, ...
                     nPlanes);
-
                 has_new_saved = ...
                     true;
-
                 modified_planes{m}(p) = ...
                     true;
             end
-
             % ==================================================
             % DATA-ONLY cell filtering, strictly AFTER all results_*.mat saves.
             %
@@ -2327,7 +1891,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
             % ==================================================
             data = filter_detection_data_to_valid_cells( ...
                 data,m,p,process_electroporated_combined);
-
             % ==================================================
             % DATA-ONLY temporal crop, après le filtrage cellulaire.
             if ~include_stims
@@ -2335,9 +1898,7 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     data,m,p,nPlanes,first_stim_frame_global, ...
                     sync_frames_m,process_electroporated_combined);
             end
-
         end
-
         % Mettre a jour la ligne du recording APRES tous les plans :
         % couvre le Viewer sans confirmation, load_only, detection nouvelle,
         % modification du commentaire ou du statut sans recalcul.
@@ -2346,7 +1907,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 recap_all_animal,recap_row_m,data,m,nPlanes, ...
                 process_electroporated_combined);
         end
-
         % ======================================================
         % MOTION IS NOT SAVED
         %
@@ -2354,7 +1914,6 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
         % the current execution only. results_motion.mat is never created
         % or modified by run_gcamp_peak_detection.
         % ======================================================
-
         % ======================================================
         % DATA-ONLY MOTION CROP
         %
@@ -2365,9 +1924,7 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
         %   - le Viewer restaure uniquement les champs croppes depuis
         %     results_motion.mat avant d'entrer dans le tuner.
         % ======================================================
-
         if ~include_stims
-
             data = ...
                 crop_motion_data_only( ...
                     data, ...
@@ -2380,20 +1937,15 @@ end
 %% =========================================================
 % ==================== UTILITAIRES ========================
 % =========================================================
-
 % =========================================================
 % INITIALISATION DES STRUCTURES
 % =========================================================
-
-
 function data = sanitize_record_selection_summaries( ...
         data,m,nPlanes,processCombined)
-
     branches = {'gcamp'};
     if processCombined
         branches = {'gcamp','electroporated','combined'};
     end
-
     for bb = 1:numel(branches)
         name = branches{bb};
         branch = [name '_plane'];
@@ -2413,7 +1965,6 @@ function data = sanitize_record_selection_summaries( ...
         end
     end
 end
-
 function [summary,migrated] = normalize_selection_summary_run(old_summary,nCells)
     % Migration des anciens selection_summary vers le format minimal.
     % manual_status est conservé si sa taille correspond au référentiel.
@@ -2422,18 +1973,15 @@ function [summary,migrated] = normalize_selection_summary_run(old_summary,nCells
         nCells = 0;
     end
     nCells = round(double(nCells));
-
     if ~isstruct(old_summary) || isempty(old_summary) || ...
             isempty(fieldnames(old_summary))
         summary = struct();
         migrated = false;
         return;
     end
-
     manual_status = zeros(nCells,1);
     cutoff_status = zeros(nCells,1);
     effective_status = zeros(nCells,1);
-
     if isfield(old_summary,'manual_status') && ...
             numel(old_summary.manual_status) == nCells
         tmp = double(old_summary.manual_status(:));
@@ -2445,7 +1993,6 @@ function [summary,migrated] = normalize_selection_summary_run(old_summary,nCells
         end
     elseif isfield(old_summary,'manual_status') && ...
             ~isempty(old_summary.manual_status) && nCells > 0
-
         % Ancien summary construit dans un referentiel cellulaire different
         % (typiquement des donnees anciennement filtrees/croppees).
         % Les indices ne peuvent pas etre remappes de facon fiable :
@@ -2456,17 +2003,14 @@ function [summary,migrated] = normalize_selection_summary_run(old_summary,nCells
              'referentiel actuel (%d cellules) : anciennes decisions ' ...
              'manuelles ecrasees et manual_status reinitialise a 0.'], ...
             numel(old_summary.manual_status),nCells);
-
         manual_status = zeros(nCells,1);
     end
-
     if isfield(old_summary,'cutoff_status') && ...
             numel(old_summary.cutoff_status) == nCells
         tmp = double(old_summary.cutoff_status(:));
         ok = isfinite(tmp) & ismember(tmp,[-1 0 1]);
         cutoff_status(ok) = tmp(ok);
     end
-
     if isfield(old_summary,'effective_status') && ...
             numel(old_summary.effective_status) == nCells
         tmp = double(old_summary.effective_status(:));
@@ -2483,7 +2027,6 @@ function [summary,migrated] = normalize_selection_summary_run(old_summary,nCells
         effective_status(manual_status == +1) = +1;
         effective_status(manual_status == -1) = -1;
     end
-
     summary = struct();
     summary.manual_status = manual_status;
     summary.cutoff_status = cutoff_status;
@@ -2493,10 +2036,8 @@ function [summary,migrated] = normalize_selection_summary_run(old_summary,nCells
     else
         summary.comment = '';
     end
-
     migrated = ~isequaln(old_summary,summary);
 end
-
 function value = strip_selection_summary_temporal_fields(value)
     % selection_summary ne contient que l'état persistant de sélection.
     % Les anciens champs de stockage temporel et ceux dépendant de la
@@ -2505,7 +2046,6 @@ function value = strip_selection_summary_temporal_fields(value)
         'data_include_stims','n_frames_full','n_frames_saved', ...
         'n_frames_data','selected_signal','active_indices', ...
         'comment_modified','recording_keep_modified'};
-
     if iscell(value)
         for ii = 1:numel(value)
             value{ii} = ...
@@ -2518,29 +2058,23 @@ function value = strip_selection_summary_temporal_fields(value)
         end
     end
 end
-
 function data = filter_detection_data_to_valid_cells( ...
         data,m,p,processCombined)
-
     if processCombined
         names = {'gcamp','electroporated','combined'};
     else
         names = {'gcamp'};
     end
-
     matrix_suffixes = {'F0','DF','DF_raw','Raster'};
     vector_suffixes = {'noise_est','Acttmp2','thresholds'};
-
     for bb = 1:numel(names)
         name = names{bb};
         branch = [name '_plane'];
-
         validName = ['valid_' name '_cells_by_plane'];
         valid = get_branch_plane_or_empty(data,branch,validName,m,p);
         valid = round(double(valid(:)));
         valid = valid(isfinite(valid) & valid>=1);
         valid = unique(valid,'stable');
-
         % ======================================================
         % IMPORTANT
         % ======================================================
@@ -2557,7 +2091,6 @@ function data = filter_detection_data_to_valid_cells( ...
         %     elle est encore complete et on la filtre directement ;
         %   - aucun nOriginal externe n'est necessaire.
         % ======================================================
-
         % Matrices [cellules x temps].
         for kk = 1:numel(matrix_suffixes)
             fieldName = [matrix_suffixes{kk} '_' name '_by_plane'];
@@ -2565,20 +2098,16 @@ function data = filter_detection_data_to_valid_cells( ...
             if isempty(X)
                 continue;
             end
-
             nRows = size(X,1);
-
             if isempty(valid)
                 data.(branch).(fieldName){m}{p} = X([],:);
                 continue;
             end
-
             % Deja filtre : ne surtout pas filtrer une seconde fois avec
             % des indices exprimes dans le referentiel original.
             if nRows == numel(valid)
                 continue;
             end
-
             % Matrice complete dans le referentiel local de la population.
             if max(valid) <= nRows
                 data.(branch).(fieldName){m}{p} = X(valid,:);
@@ -2589,7 +2118,6 @@ function data = filter_detection_data_to_valid_cells( ...
                     branch,fieldName,nRows,max(valid));
             end
         end
-
         % Vecteurs/cell arrays indexes par cellule.
         for kk = 1:numel(vector_suffixes)
             fieldName = [vector_suffixes{kk} '_' name '_by_plane'];
@@ -2597,9 +2125,7 @@ function data = filter_detection_data_to_valid_cells( ...
             if isempty(X)
                 continue;
             end
-
             nRows = numel(X);
-
             if isempty(valid)
                 X = X([]);
                 if iscell(X) || iscolumn(X)
@@ -2608,12 +2134,10 @@ function data = filter_detection_data_to_valid_cells( ...
                 data.(branch).(fieldName){m}{p} = X;
                 continue;
             end
-
             % Deja filtre.
             if nRows == numel(valid)
                 continue;
             end
-
             % Vecteur complet dans le referentiel local de la population.
             if max(valid) <= nRows
                 X = X(valid);
@@ -2630,79 +2154,58 @@ function data = filter_detection_data_to_valid_cells( ...
         end
     end
 end
-
-
 function [data, reloaded] = restore_viewer_motion_from_results( ...
         data, ...
         m, ...
         p, ...
         filePathMotion, ...
         viewerMotionFields)
-
     reloaded = false;
-
     if isempty(filePathMotion) || ...
             exist(filePathMotion,'file') ~= 2 || ...
             isempty(viewerMotionFields)
-
         return;
     end
-
     loaded = ...
         load_available_variables_peak_detection( ...
             filePathMotion, ...
             viewerMotionFields);
-
     if isempty(fieldnames(loaded))
         return;
     end
-
     if ~isfield(data,'motion') || ...
             ~isstruct(data.motion)
-
         data.motion = struct();
     end
-
     reloaded_fields = {};
-
-
     % ==========================================================
     % CHAMPS PAR PLAN : deviation / bad_segs
     % ==========================================================
-
     plane_fields = { ...
         'deviation_group', ...
         'bad_segs_group'};
-
     for k = 1:numel(plane_fields)
-
         fieldName = ...
             plane_fields{k};
-
         if ~isfield(loaded,fieldName)
             continue;
         end
-
         full_value = ...
             get_loaded_motion_plane_value( ...
                 loaded.(fieldName), ...
                 p);
-
         current_value = ...
             get_motion_plane_or_empty( ...
                 data, ...
                 fieldName, ...
                 m, ...
                 p);
-
         if ~viewer_motion_value_is_cropped( ...
                 current_value, ...
                 full_value, ...
                 fieldName)
-
             continue;
         end
-
         data = ...
             set_motion_plane_value( ...
                 data, ...
@@ -2710,63 +2213,46 @@ function [data, reloaded] = restore_viewer_motion_from_results( ...
                 m, ...
                 p, ...
                 full_value);
-
         reloaded_fields{end+1} = ...
             fieldName; %#ok<AGROW>
     end
-
-
     % ==========================================================
     % CHAMPS GLOBAUX : motion_energy / speed_active
     % ==========================================================
-
     group_fields = { ...
         'motion_energy_group', ...
         'speed_active_group'};
-
     for k = 1:numel(group_fields)
-
         fieldName = ...
             group_fields{k};
-
         if ~isfield(loaded,fieldName)
             continue;
         end
-
         full_value = ...
             loaded.(fieldName);
-
         current_value = ...
             get_motion_group_or_empty( ...
                 data, ...
                 fieldName, ...
                 m);
-
         if ~viewer_motion_value_is_cropped( ...
                 current_value, ...
                 full_value, ...
                 fieldName)
-
             continue;
         end
-
         data = ...
             set_motion_group_value( ...
                 data, ...
                 fieldName, ...
                 m, ...
                 full_value);
-
         reloaded_fields{end+1} = ...
             fieldName; %#ok<AGROW>
     end
-
-
     reloaded = ...
         ~isempty(reloaded_fields);
-
     if reloaded
-
         fprintf( ...
             ['Viewer - plane %d : motion croppee rechargee depuis ' ...
              'results_motion.mat (%s).\n'], ...
@@ -2776,81 +2262,58 @@ function [data, reloaded] = restore_viewer_motion_from_results( ...
                 ', '));
     end
 end
-
-
 function value = get_loaded_motion_plane_value( ...
         loadedGroup, ...
         p)
-
     value = [];
-
     if isempty(loadedGroup)
         return;
     end
-
     if iscell(loadedGroup)
-
         if numel(loadedGroup) >= p
             value = loadedGroup{p};
         end
-
     elseif p == 1
-
         value = loadedGroup;
     end
 end
-
-
 function tf = viewer_motion_value_is_cropped( ...
         currentValue, ...
         fullValue, ...
         fieldName)
-
     tf = false;
-
     if isempty(fullValue)
         return;
     end
-
     if isempty(currentValue)
         tf = true;
         return;
     end
-
     switch fieldName
-
         case { ...
                 'deviation_group', ...
                 'motion_energy_group', ...
                 'speed_active_group'}
-
             tf = ...
                 numel(currentValue) < ...
                 numel(fullValue);
-
         case 'bad_segs_group'
-
             if size(currentValue,1) < size(fullValue,1)
-
                 tf = true;
                 return;
             end
-
             if size(currentValue,2) >= 2 && ...
                     size(fullValue,2) >= 2
-
                 current_end = ...
                     max( ...
                         double(currentValue(:,2)), ...
                         [], ...
                         'omitnan');
-
                 full_end = ...
                     max( ...
                         double(fullValue(:,2)), ...
                         [], ...
                         'omitnan');
-
                 tf = ...
                     isfinite(full_end) && ...
                     (~isfinite(current_end) || ...
@@ -2858,167 +2321,116 @@ function tf = viewer_motion_value_is_cropped( ...
             end
     end
 end
-
-
 function data = set_motion_group_value( ...
         data, ...
         fieldName, ...
         m, ...
         value)
-
     if ~isfield(data,'motion') || ...
             ~isstruct(data.motion)
-
         data.motion = struct();
     end
-
     if ~isfield(data.motion,fieldName) || ...
             ~iscell(data.motion.(fieldName))
-
         data.motion.(fieldName) = ...
             cell(m,1);
-
     elseif numel(data.motion.(fieldName)) < m
-
         old_values = ...
             data.motion.(fieldName);
-
         data.motion.(fieldName) = ...
             cell(m,1);
-
         data.motion.(fieldName)(1:numel(old_values)) = ...
             old_values(:);
     end
-
     data.motion.(fieldName){m} = ...
         value;
 end
-
-
 function data = set_motion_plane_value( ...
         data, ...
         fieldName, ...
         m, ...
         p, ...
         value)
-
     if ~isfield(data,'motion') || ...
             ~isstruct(data.motion)
-
         data.motion = struct();
     end
-
     if ~isfield(data.motion,fieldName) || ...
             ~iscell(data.motion.(fieldName))
-
         data.motion.(fieldName) = ...
             cell(m,1);
-
     elseif numel(data.motion.(fieldName)) < m
-
         old_values = ...
             data.motion.(fieldName);
-
         data.motion.(fieldName) = ...
             cell(m,1);
-
         data.motion.(fieldName)(1:numel(old_values)) = ...
             old_values(:);
     end
-
     if isempty(data.motion.(fieldName){m}) || ...
             ~iscell(data.motion.(fieldName){m})
-
         data.motion.(fieldName){m} = ...
             cell(p,1);
-
     elseif numel(data.motion.(fieldName){m}) < p
-
         old_values = ...
             data.motion.(fieldName){m};
-
         data.motion.(fieldName){m} = ...
             cell(p,1);
-
         data.motion.(fieldName){m}(1:numel(old_values)) = ...
             old_values(:);
     end
-
     data.motion.(fieldName){m}{p} = ...
         value;
 end
-
-
 function data = crop_motion_data_only( ...
         data, ...
         m, ...
         first_stim_frame_global, ...
         nPlanes)
-
     if isempty(first_stim_frame_global) || ...
             ~isscalar(first_stim_frame_global) || ...
             ~isfinite(first_stim_frame_global) || ...
             ~isfield(data,'motion') || ...
             ~isstruct(data.motion)
-
         return;
     end
-
     S = ...
         round(double(first_stim_frame_global));
-
     nPlanes = ...
         max(1,round(double(nPlanes)));
-
     nKeepGlobal = ...
         max(0,S-1);
-
-
     % ==========================================================
     % CAMERA / MOTION GLOBALE
     % ==========================================================
-
     vector_group_fields = { ...
         'motion_energy_group', ...
         'speed_active_group'};
-
     for k = 1:numel(vector_group_fields)
-
         fieldName = ...
             vector_group_fields{k};
-
         if ~isfield(data.motion,fieldName) || ...
                 ~iscell(data.motion.(fieldName)) || ...
                 numel(data.motion.(fieldName)) < m || ...
                 isempty(data.motion.(fieldName){m})
-
             continue;
         end
-
         values = ...
             data.motion.(fieldName){m};
-
         was_row = ...
             isrow(values);
-
         values = ...
             values(:);
-
         nKeep = ...
             min(numel(values),nKeepGlobal);
-
         values = ...
             values(1:nKeep);
-
         if was_row
             values = values.';
         end
-
         data.motion.(fieldName){m} = ...
             values;
     end
-
-
     % ==========================================================
     % MOTION SUITE2P PAR PLAN
     %
@@ -3026,120 +2438,90 @@ function data = crop_motion_data_only( ...
     %   - deviation_group
     %   - bad_segs_group
     % ==========================================================
-
     for p = 1:nPlanes
-
         nKeepPlane = ...
             floor( ...
                 (S - 1 - p) / nPlanes) + ...
             1;
-
         nKeepPlane = ...
             max(0,nKeepPlane);
-
-
         deviation = ...
             get_motion_plane_or_empty( ...
                 data, ...
                 'deviation_group', ...
                 m, ...
                 p);
-
         if ~isempty(deviation)
-
             was_row = ...
                 isrow(deviation);
-
             deviation = ...
                 deviation(:);
-
             nKeep = ...
                 min(numel(deviation),nKeepPlane);
-
             deviation = ...
                 deviation(1:nKeep);
-
             if was_row
                 deviation = deviation.';
             end
-
             data.motion.deviation_group{m}{p} = ...
                 deviation;
         end
-
-
         segments = ...
             get_motion_plane_or_empty( ...
                 data, ...
                 'bad_segs_group', ...
                 m, ...
                 p);
-
         if ~isempty(segments) && ...
                 size(segments,2) >= 2
-
             segments = ...
                 double(segments(:,1:2));
-
             segments(:,1) = ...
                 max(1,round(segments(:,1)));
-
             segments(:,2) = ...
                 min(nKeepPlane,round(segments(:,2)));
-
             segments = ...
                 segments( ...
                     segments(:,1) <= segments(:,2), ...
                     :);
-
             data.motion.bad_segs_group{m}{p} = ...
                 segments;
         end
     end
 end
-
-
 function data = crop_detection_data_for_plane( ...
         data,m,p,nPlanes,first_stim_frame_global,synchronous_frames,processCombined)
-
     if isempty(first_stim_frame_global) || ...
             ~isscalar(first_stim_frame_global) || ...
             ~isfinite(first_stim_frame_global)
         return;
     end
-
     if processCombined
         names = {'gcamp','electroporated','combined'};
     else
         names = {'gcamp'};
     end
-
     S = round(double(first_stim_frame_global));
     plane_index = max(1,round(double(p)));
-
     for b = 1:numel(names)
         name = names{b};
         branch = [name '_plane'];
         if ~isfield(data,branch) || ~isstruct(data.(branch))
             continue;
         end
-
         dfName = ['DF_' name '_by_plane'];
         df = get_branch_plane_or_empty(data,branch,dfName,m,p);
         if isempty(df)
             continue;
         end
-
         nFull = size(df,2);
         nKeep = floor((S - 1 - plane_index) / max(1,nPlanes)) + 1;
         nKeep = max(0,min(nFull,nKeep));
-
         matrixFields = { ...
             ['F0_' name '_by_plane'], ...
             ['DF_' name '_by_plane'], ...
             ['DF_raw_' name '_by_plane'], ...
             ['Raster_' name '_by_plane']};
-
         for k = 1:numel(matrixFields)
             fn = matrixFields{k};
             X = get_branch_plane_or_empty(data,branch,fn,m,p);
@@ -3147,7 +2529,6 @@ function data = crop_detection_data_for_plane( ...
             nk = max(0,min(size(X,2),nKeep));
             data.(branch).(fn){m}{p} = X(:,1:nk);
         end
-
         actName = ['Acttmp2_' name '_by_plane'];
         acts = get_branch_plane_or_empty(data,branch,actName,m,p);
         if iscell(acts)
@@ -3162,7 +2543,6 @@ function data = crop_detection_data_for_plane( ...
             end
             data.(branch).(actName){m}{p} = acts;
         end
-
         rasterName = ['Raster_' name '_by_plane'];
         raster = get_branch_plane_or_empty(data,branch,rasterName,m,p);
         mactName = ['MAct_' name '_by_plane'];
@@ -3170,8 +2550,6 @@ function data = crop_detection_data_for_plane( ...
             data.(branch).(mactName){m}{p} = ...
                 recompute_mact_from_raster(raster,synchronous_frames);
         end
-
-
         % Sm may contain a temporal dimension depending on raster_processing.
         % Crop it only when a dimension unambiguously matches the full time.
         smName = ['Sm_' name '_by_plane'];
@@ -3180,11 +2558,9 @@ function data = crop_detection_data_for_plane( ...
             data.(branch).(smName){m}{p} = ...
                 crop_sm_time_if_present(Sm,nFull,nKeep);
         end
-
         % Ne jamais modifier selection_summary durant le crop de data.
     end
 end
-
 function Sm = crop_sm_time_if_present(Sm,nFull,nKeep)
     if isempty(Sm) || nFull <= 0 || nKeep >= nFull
         return;
@@ -3199,7 +2575,6 @@ function Sm = crop_sm_time_if_present(Sm,nFull,nKeep)
     idx{d} = 1:nKeep;
     Sm = Sm(idx{:});
 end
-
 function v = normalize_recording_keep_run(v)
     % Only [] (unknown), 0 or 1 are allowed; never coerce NaN to false.
     if ~(isnumeric(v) || islogical(v)) || ~isscalar(v) || ...
@@ -3210,7 +2585,6 @@ function v = normalize_recording_keep_run(v)
         v = double(v);
     end
 end
-
 function data = ensure_recording_keep_planes(data,m,nPlanes)
     % Format public : data.recording_keep_group{m}{p} = [], 0 ou 1.
     if ~isfield(data,'recording_keep_group') || ...
@@ -3219,7 +2593,6 @@ function data = ensure_recording_keep_planes(data,m,nPlanes)
     elseif numel(data.recording_keep_group) < m
         data.recording_keep_group{m} = [];
     end
-
     previous = data.recording_keep_group{m};
     values = cell(nPlanes,1);
     if iscell(previous)
@@ -3240,7 +2613,6 @@ function data = ensure_recording_keep_planes(data,m,nPlanes)
     end
     data.recording_keep_group{m} = values;
 end
-
 function value = get_recording_keep_from_branches(data,m,p)
     value = [];
     % Le champ independant du statut prime sur un ancien summary.
@@ -3267,7 +2639,6 @@ function value = get_recording_keep_from_branches(data,m,p)
         end
     end
 end
-
 function value = get_recording_keep_for_plane(data,m,p)
     value = [];
     if isfield(data,'recording_keep_group') && ...
@@ -3289,7 +2660,6 @@ function value = get_recording_keep_for_plane(data,m,p)
     end
     value = get_recording_keep_from_branches(data,m,p);
 end
-
 function data = save_recording_keep_for_plane( ...
         data,m,p,nPlanes,value,fileGcamp,fileElectroporated, ...
         fileCombined,includeElectroporated)
@@ -3297,10 +2667,8 @@ function data = save_recording_keep_for_plane( ...
     % Modifier uniquement {m}{p}; aucun DF/Raster/summary n'est touché.
     value = normalize_recording_keep_run(value);
     if isempty(value), return; end
-
     data = ensure_recording_keep_planes(data,m,nPlanes);
     data.recording_keep_group{m}{p} = value;
-
     branches = {'gcamp','electroporated','combined'};
     files = {fileGcamp,fileElectroporated,fileCombined};
     for b = 1:numel(branches)
@@ -3313,23 +2681,19 @@ function data = save_recording_keep_for_plane( ...
         if ~isfield(data,branch) || ~isstruct(data.(branch))
             data.(branch) = struct();
         end
-
         flagName = ['recording_keep_' name '_by_plane'];
         data = ensure_branch_plane_cell(data,branch,flagName,m,nPlanes);
         data.(branch).(flagName){m}{p} = value;
-
         if b == 1 || exist(files{b},'file') == 2
             save_branch_plane_fields( ...
                 files{b},data,branch,{flagName},m,p,nPlanes);
         end
     end
 end
-
 function data = init_detection_branch_if_needed(data, branchName, numFolders, fields)
     if ~isfield(data, branchName) || ~isstruct(data.(branchName)) || isempty(data.(branchName))
         data.(branchName) = struct();
     end
-
     for f = 1:numel(fields)
         fieldName = fields{f};
         if ~isfield(data.(branchName), fieldName) || ~iscell(data.(branchName).(fieldName))
@@ -3344,7 +2708,6 @@ function data = init_detection_branch_if_needed(data, branchName, numFolders, fi
         end
     end
 end
-
 function data = ensure_branch_plane_cell(data, branchName, fieldName, m, nPlanes)
     if ~isfield(data.(branchName), fieldName)
         data.(branchName).(fieldName) = cell(m,1);
@@ -3364,7 +2727,6 @@ function data = ensure_branch_plane_cell(data, branchName, fieldName, m, nPlanes
         data.(branchName).(fieldName){m} = new;
     end
 end
-
 function out = coerce_to_plane_cell(val, nPlanes)
     if isempty(val)
         out = cell(nPlanes,1);
@@ -3379,207 +2741,144 @@ function out = coerce_to_plane_cell(val, nPlanes)
         end
     end
 end
-
-
 % =========================================================
 % ACCES, CHARGEMENT ET VERIFICATION DES DONNEES
 % =========================================================
-
 function clear_detection_outputs( ...
         gcamp_root_folders, ...
         branches_to_clear, ...
         fields_detect_gcamp, ...
         fields_detect_electroporated, ...
         fields_detect_combined)
-
     % ==========================================================
     % Defaults
     % ==========================================================
-
     if nargin < 2 || ...
             isempty(branches_to_clear)
-
         branches_to_clear = { ...
             'gcamp', ...
             'electroporated', ...
             'combined'};
     end
-
-
     if nargin < 3 || ...
             isempty(fields_detect_gcamp)
-
         fields_detect_gcamp = {};
     end
-
-
     if nargin < 4 || ...
             isempty(fields_detect_electroporated)
-
         fields_detect_electroporated = {};
     end
-
-
     if nargin < 5 || ...
             isempty(fields_detect_combined)
-
         fields_detect_combined = {};
     end
-
-
     % ==========================================================
     % RECORDINGS
     % ==========================================================
-
     for m = 1:numel(gcamp_root_folders)
-
         % ======================================================
         % Recording root folder
         % ======================================================
-
         if isempty(gcamp_root_folders{m})
-
             continue;
         end
-
-
         outdir_m = ...
             gcamp_root_folders{m};
-
-
         if isstring(outdir_m)
-
             outdir_m = ...
                 char(outdir_m);
         end
-
-
         if isempty(outdir_m) || ...
                 ~ischar(outdir_m)
-
             fprintf( ...
                 'Recording %d: invalid gcamp root folder, skip.\n', ...
                 m);
-
             continue;
         end
-
-
         if exist(outdir_m,'dir') ~= 7
-
             fprintf( ...
                 'Recording %d: gcamp root folder absent, skip:\n%s\n', ...
                 m, ...
                 outdir_m);
-
             continue;
         end
-
-
         fprintf('\n');
         fprintf( ...
             'Clearing peak-detection outputs - recording %d\n', ...
             m);
-
-
         % ======================================================
         % GCaMP
         % ======================================================
-
         if ismember( ...
                 'gcamp', ...
                 branches_to_clear) && ...
                 ~isempty(fields_detect_gcamp)
-
             filePath_gcamp = ...
                 fullfile( ...
                     outdir_m, ...
                     'results_gcamp.mat');
-
-
             clear_vars_in_matfile( ...
                 filePath_gcamp, ...
                 fields_detect_gcamp);
         end
-
-
         % ======================================================
         % Electroporated
         % ======================================================
-
         if ismember( ...
                 'electroporated', ...
                 branches_to_clear) && ...
                 ~isempty(fields_detect_electroporated)
-
             filePath_electroporated = ...
                 fullfile( ...
                     outdir_m, ...
                     'results_electroporated.mat');
-
-
             clear_vars_in_matfile( ...
                 filePath_electroporated, ...
                 fields_detect_electroporated);
         end
-
-
         % ======================================================
         % Combined
         % ======================================================
-
         if ismember( ...
                 'combined', ...
                 branches_to_clear) && ...
                 ~isempty(fields_detect_combined)
-
             filePath_combined = ...
                 fullfile( ...
                     outdir_m, ...
                     'results_combined.mat');
-
-
             clear_vars_in_matfile( ...
                 filePath_combined, ...
                 fields_detect_combined);
         end
     end
 end
-
 function clear_vars_in_matfile( ...
         filePath, ...
         vars_to_remove)
-
     % ==========================================================
     % Logical clear without loading/re-writing the whole MAT file.
     %
     % Existing peak-detection variables are overwritten by [].
     % Other variables in results_*.mat are left untouched.
     % ==========================================================
-
     if exist(filePath,'file') ~= 2
-
         fprintf( ...
             'File absent, skip: %s\n', ...
             filePath);
-
         return;
     end
-
     variables_in_file = ...
         whos( ...
             '-file', ...
             filePath);
-
     variable_names = ...
         {variables_in_file.name};
-
     % Conserver les summaries comme reference pour la nouvelle detection.
     % Nettoyer au passage les six anciens champs temporels dans le MAT.
     summary_names = vars_to_remove( ...
         ismember(vars_to_remove,variable_names) & ...
         startsWith(vars_to_remove,'selection_summary_'));
-
     clearStruct = struct();
     for k = 1:numel(summary_names)
         fn = summary_names{k};
@@ -3589,34 +2888,27 @@ function clear_vars_in_matfile( ...
             clearStruct.(fn) = cleaned;
         end
     end
-
     vars_present = vars_to_remove( ...
         ismember(vars_to_remove,variable_names) & ...
         ~startsWith(vars_to_remove,'recording_keep_') & ...
         ~startsWith(vars_to_remove,'selection_summary_'));
-
     if isempty(vars_present) && isempty(fieldnames(clearStruct))
         fprintf('No peak-detection fields to clear in:\n%s\n',filePath);
         return;
     end
-
     for k = 1:numel(vars_present)
-
         clearStruct.(vars_present{k}) = ...
             [];
     end
-
     save( ...
         filePath, ...
         '-struct', ...
         'clearStruct', ...
         '-append');
-
     fprintf( ...
         'Peak-detection fields cleared in:\n%s\n', ...
         filePath);
 end
-
 function v = get_branch_plane_or_empty(data, branchName, fieldName, m, p)
     v = [];
     if isfield(data, branchName) && isfield(data.(branchName), fieldName) && ...
@@ -3626,7 +2918,6 @@ function v = get_branch_plane_or_empty(data, branchName, fieldName, m, p)
         v = data.(branchName).(fieldName){m}{p};
     end
 end
-
 function tf = has_existing_detection_new(data, branchName, fieldName, m, p)
     tf = false;
     if isfield(data, branchName) && isfield(data.(branchName), fieldName) && ...
@@ -3637,7 +2928,6 @@ function tf = has_existing_detection_new(data, branchName, fieldName, m, p)
         tf = true;
     end
 end
-
 function data = merge_loaded_branch_into_data(data, branchName, loaded, fieldsToLoad, m, nPlanes, overwritePlane)
     % Le chargement selectif standard comble seulement les valeurs vides.
     % En Viewer, overwritePlane force le remplacement du PLAN courant
@@ -3651,10 +2941,8 @@ function data = merge_loaded_branch_into_data(data, branchName, loaded, fieldsTo
         if ~isfield(loaded, fn)
             continue;
         end
-
         loadedField = coerce_to_plane_cell(loaded.(fn), nPlanes);
         data = ensure_branch_plane_cell(data, branchName, fn, m, nPlanes);
-
         for p = 1:nPlanes
             if numel(loadedField) >= p
                 overwriteThisPlane = ~isempty(overwritePlane) && ...
@@ -3673,62 +2961,45 @@ function data = merge_loaded_branch_into_data(data, branchName, loaded, fieldsTo
         end
     end
 end
-
 function v = get_motion_group_or_empty(data, fieldName, m)
-
     v = [];
-
     if isfield(data,'motion') && ...
        isfield(data.motion, fieldName) && ...
        numel(data.motion.(fieldName)) >= m
-
         v = data.motion.(fieldName){m};
     end
 end
-
 function v = get_motion_plane_or_empty(data,fieldName,m,p)
-
     v = [];
-
     if ~isfield(data,'motion') || ...
             ~isstruct(data.motion) || ...
             ~isfield(data.motion,fieldName) || ...
             ~iscell(data.motion.(fieldName)) || ...
             numel(data.motion.(fieldName)) < m
-
         return;
     end
-
     by_plane = ...
         data.motion.(fieldName){m};
-
     if ~iscell(by_plane) || ...
             numel(by_plane) < p
-
         return;
     end
-
     v = ...
         by_plane{p};
 end
-
-
 function fields_to_load = get_branch_fields_to_load( ...
         data, ...
         branchName, ...
         fieldsToCheck, ...
         m, ...
         nPlanes)
-
     fields_to_load = {};
-
     % ==========================================================
     % Detection core
     %
     % DF_*_by_plane (excluding DF_raw) is used as the main marker that
     % an existing detection is already present in memory.
     % ==========================================================
-
     core_complete = ...
         branch_detection_core_complete( ...
             data, ...
@@ -3736,17 +3007,12 @@ function fields_to_load = get_branch_fields_to_load( ...
             fieldsToCheck, ...
             m, ...
             nPlanes);
-
     for f = 1:numel(fieldsToCheck)
-
         fieldName = ...
             fieldsToCheck{f};
-
         field_missing = ...
             false;
-
         for p = 1:nPlanes
-
             slot_exists = ...
                 branch_plane_slot_exists( ...
                     data, ...
@@ -3754,98 +3020,73 @@ function fields_to_load = get_branch_fields_to_load( ...
                     fieldName, ...
                     m, ...
                     p);
-
             if ~slot_exists
-
                 field_missing = ...
                     true;
-
                 break;
             end
-
             current_value = ...
                 data.(branchName).(fieldName){m}{p};
-
             if isempty(current_value)
-
                 % --------------------------------------------------
                 % Before the core detection has been recovered, load
                 % every missing detection variable available on disk.
                 % --------------------------------------------------
                 if ~core_complete
-
                     field_missing = ...
                         true;
-
                     break;
                 end
-
                 % --------------------------------------------------
                 % Once the core exists, these outputs are allowed to
                 % be legitimately empty and must not trigger reloads.
                 % --------------------------------------------------
                 % Le DF peut deja etre en memoire alors que son tri n'a
-                % pas ete charge. Chercher les trois sorties dans le MAT
+                % pas ete charge. Chercher les sorties de tri dans le MAT
                 % avant d'ouvrir le Viewer, sans relancer le calcul.
                 if startsWith(fieldName,'isort1_') || ...
                         startsWith(fieldName,'isort2_') || ...
+                        startsWith(fieldName,'isort_motion_') || ...
                         startsWith(fieldName,'Sm_') || ...
                         ~detection_field_allows_empty(fieldName)
-
                     field_missing = ...
                         true;
-
                     break;
                 end
             end
         end
-
         if field_missing
-
             fields_to_load{end + 1} = ...
                 fieldName; %#ok<AGROW>
         end
     end
 end
-
-
 function tf = branch_detection_core_complete( ...
         data, ...
         branchName, ...
         fieldsToCheck, ...
         m, ...
         nPlanes)
-
     tf = ...
         false;
-
     df_field = ...
         '';
-
     for f = 1:numel(fieldsToCheck)
-
         fieldName = ...
             fieldsToCheck{f};
-
         if startsWith(fieldName, 'DF_') && ...
                 ~startsWith(fieldName, 'DF_raw_')
-
             df_field = ...
                 fieldName;
-
             break;
         end
     end
-
     if isempty(df_field)
         return;
     end
-
     tf = ...
         true;
-
     for p = 1:nPlanes
-
         if ~branch_plane_slot_exists( ...
                 data, ...
                 branchName, ...
@@ -3854,23 +3095,18 @@ function tf = branch_detection_core_complete( ...
                 p) || ...
                 isempty( ...
                     data.(branchName).(df_field){m}{p})
-
             tf = ...
                 false;
-
             return;
         end
     end
 end
-
-
 function tf = branch_plane_slot_exists( ...
         data, ...
         branchName, ...
         fieldName, ...
         m, ...
         p)
-
     tf = ...
         isfield(data, branchName) && ...
         isstruct(data.(branchName)) && ...
@@ -3880,18 +3116,14 @@ function tf = branch_plane_slot_exists( ...
         iscell(data.(branchName).(fieldName){m}) && ...
         numel(data.(branchName).(fieldName){m}) >= p;
 end
-
-
 function tf = detection_field_allows_empty(fieldName)
-
     tf = ...
         startsWith(fieldName, 'isort1_') || ...
         startsWith(fieldName, 'isort2_') || ...
+        startsWith(fieldName, 'isort_motion_') || ...
         startsWith(fieldName, 'Sm_') || ...
         startsWith(fieldName, 'Acttmp2_');
 end
-
-
 function F_full = load_complete_viewer_fluorescence( ...
         filePath, ...
         fieldName, ...
@@ -3900,7 +3132,6 @@ function F_full = load_complete_viewer_fluorescence( ...
         DF_reference, ...
         F_fallback, ...
         record_label)
-
     % ==========================================================
     % Charger le F BRUT COMPLET pour le Viewer.
     %
@@ -3912,15 +3143,11 @@ function F_full = load_complete_viewer_fluorescence( ...
     % conserve comme source brute pour un eventuel recalcul de
     % preprocessing dans peak_detection_tuner.
     % ==========================================================
-
     F_full = [];
-
     if nargin < 7 || isempty(record_label)
         record_label = 'record';
     end
-
     if isempty(DF_reference)
-
         error( ...
             'run_gcamp_peak_detection:MissingViewerDFReference', ...
             ['%s - plane %d: impossible de verifier F complet car ' ...
@@ -3928,45 +3155,33 @@ function F_full = load_complete_viewer_fluorescence( ...
             record_label, ...
             p-1);
     end
-
     expected_rows = ...
         size(DF_reference,1);
-
     expected_frames = ...
         size(DF_reference,2);
-
     % ==========================================================
     % 1) results_*.mat = source privilegiee
     % ==========================================================
-
     if ~isempty(filePath) && ...
             exist(filePath,'file') == 2
-
         loaded_F = ...
             load_available_variables_peak_detection( ...
                 filePath, ...
                 {fieldName});
-
         if isfield(loaded_F,fieldName)
-
             F_by_plane = ...
                 coerce_to_plane_cell( ...
                     loaded_F.(fieldName), ...
                     nPlanes);
-
             if p <= numel(F_by_plane)
-
                 candidate = ...
                     F_by_plane{p};
-
                 if is_complete_viewer_F( ...
                         candidate, ...
                         expected_rows, ...
                         expected_frames)
-
                     F_full = ...
                         candidate;
-
                     fprintf( ...
                         ['%s - plane %d: F complet charge depuis %s ' ...
                          '(%d cellules x %d frames).\n'], ...
@@ -3975,25 +3190,20 @@ function F_full = load_complete_viewer_fluorescence( ...
                         filePath, ...
                         expected_rows, ...
                         expected_frames);
-
                     return;
                 end
             end
         end
     end
-
     % ==========================================================
     % 2) F deja en memoire : seulement s'il est EXACTEMENT complet
     % ==========================================================
-
     if is_complete_viewer_F( ...
             F_fallback, ...
             expected_rows, ...
             expected_frames)
-
         F_full = ...
             F_fallback;
-
         warning( ...
             'run_gcamp_peak_detection:ViewerFLoadedFromMemory', ...
             ['%s - plane %d: %s absent/incompatible dans results. ' ...
@@ -4004,28 +3214,21 @@ function F_full = load_complete_viewer_fluorescence( ...
             fieldName, ...
             expected_rows, ...
             expected_frames);
-
         return;
     end
-
     % ==========================================================
     % Aucun F complet disponible : ne jamais accepter un F croppe.
     % ==========================================================
-
     if isempty(F_fallback)
-
         fallback_size = ...
             'vide';
-
     else
-
         fallback_size = ...
             sprintf( ...
                 '%d x %d', ...
                 size(F_fallback,1), ...
                 size(F_fallback,2));
     end
-
     error( ...
         'run_gcamp_peak_detection:IncompleteViewerF', ...
         ['%s - plane %d: aucun F complet compatible avec le DF ' ...
@@ -4037,13 +3240,10 @@ function F_full = load_complete_viewer_fluorescence( ...
         expected_frames, ...
         fallback_size);
 end
-
-
 function tf = is_complete_viewer_F( ...
         F_candidate, ...
         expected_rows, ...
         expected_frames)
-
     tf = ...
         isnumeric(F_candidate) && ...
         ismatrix(F_candidate) && ...
@@ -4051,117 +3251,82 @@ function tf = is_complete_viewer_F( ...
         size(F_candidate,1) == expected_rows && ...
         size(F_candidate,2) == expected_frames;
 end
-
-
 function loaded = load_available_variables_peak_detection( ...
         filePath, ...
         requested_fields)
-
     loaded = ...
         struct();
-
     if isempty(filePath) || ...
             exist(filePath, 'file') ~= 2 || ...
             isempty(requested_fields)
-
         return;
     end
-
     variables_in_file = ...
         whos( ...
             '-file', ...
             filePath);
-
     if isempty(variables_in_file)
         return;
     end
-
     variable_names = ...
         {variables_in_file.name};
-
     fields_available = ...
         requested_fields( ...
             ismember( ...
                 requested_fields, ...
                 variable_names));
-
     fields_available = ...
         unique( ...
             fields_available, ...
             'stable');
-
     if isempty(fields_available)
         return;
     end
-
     loaded = ...
         load( ...
             filePath, ...
             fields_available{:});
 end
-
-
 function metadata_m = get_metadata_for_record(metadata, idx)
-
     metadata_m = struct();
-
     if isempty(metadata) || ...
             ~isstruct(metadata)
-
         return;
     end
-
     fields = fieldnames(metadata);
-
     for f = 1:numel(fields)
-
         field = fields{f};
         value = metadata.(field);
-
         % ==========================================================
         % Sous-structure
         % Exemple :
         %   metadata.gcamp_plane
         %   metadata.electroporated_plane
         % ==========================================================
-
         if isstruct(value)
-
             metadata_m.(field) = ...
                 get_metadata_for_record( ...
                     value, ...
                     idx);
-
         % ==========================================================
         % Champ indexé par recording
         % ==========================================================
-
         elseif iscell(value)
-
             if numel(value) >= idx
-
                 metadata_m.(field) = ...
                     value{idx};
-
             else
-
                 metadata_m.(field) = [];
             end
-
         % ==========================================================
         % Champ global
         % ==========================================================
-
         else
-
             metadata_m.(field) = ...
                 value;
         end
     end
 end
-
-
-
 function segs = frames_to_segments(fr)
     if isempty(fr)
         segs = zeros(0,2);
@@ -4174,120 +3339,91 @@ function segs = frames_to_segments(fr)
         segs(k,:) = [fr(cuts(k)) fr(cuts(k+1)-1)];
     end
 end
-
 function [user_segs, user_frames] = enter_observed_deviations(tifPath, T)
-
     if nargin < 1
         error('Usage: [user_segs,user_frames] = enter_observed_deviations(tifPath,T)');
     end
     if nargin < 2, T = []; end
-
     if ~exist(tifPath,'file')
         error('TIFF introuvable : %s', tifPath);
     end
-
     fprintf('\n=== OUVRIR MANUELLEMENT DANS FIJI ===\n');
     fprintf('Fichier TIFF :\n%s\n\n', tifPath);
     fprintf('Ouvre ce fichier dans Fiji, observe les déviations,\n');
     fprintf('puis reviens ici pour entrer les frames correspondantes.\n\n');
-
     fprintf('Entrée attendue (FRAMES uniquement) :\n');
     fprintf('  ex: 120:140\n');
     fprintf('      [120:140 300:320]\n');
     fprintf('[] si aucune déviation.\n\n');
-
     x = input('Frames observées = ');
-
     if isempty(x)
         fprintf('Aucune déviation saisie.\n');
         user_segs = zeros(0,2);
         user_frames = [];
         return;
     end
-
     if ~isnumeric(x) || ~isvector(x)
         error('Entrée invalide: entrer UNIQUEMENT un vecteur de frames.');
     end
-
     fr = round(x(:).');
     fr = fr(isfinite(fr));
-
     if ~isempty(T)
         fr = fr(fr>=1 & fr<=T);
     else
         fr = fr(fr>=1);
     end
-
     fr = unique(fr);
-
     user_segs = frames_to_segments(fr);
     user_frames = fr;
-
     fprintf('\n=== Enregistré ===\n');
     fprintf('Segments détectés: %d\n', size(user_segs,1));
     if ~isempty(user_segs)
         disp(user_segs);
     end
 end
-
 function segTable = sort_segments_by_deviation(bad_segs, deviation)
-
     if nargin < 2
         error('Usage: segTable = sort_segments_by_deviation(bad_segs, deviation)');
     end
-
     deviation = deviation(:).';
     T = numel(deviation);
-
     if isempty(bad_segs)
         segTable = table([], [], [], [], ...
             'VariableNames', {'StartFrame','EndFrame','FrameExtent','ValMaxDeviation'});
         disp(segTable);
         return;
     end
-
     if size(bad_segs,2) ~= 2
         error('bad_segs doit être une matrice Nx2 [start end].');
     end
-
     N = size(bad_segs,1);
-
     startF = nan(N,1);
     endF   = nan(N,1);
     extent = nan(N,1);
     valMax = nan(N,1);
-
     for k = 1:N
         a = round(bad_segs(k,1));
         b = round(bad_segs(k,2));
-
         if a > b
             tmp = a; a = b; b = tmp;
         end
-
         a = max(1, min(T, a));
         b = max(1, min(T, b));
-
         startF(k) = a;
         endF(k)   = b;
         extent(k) = b - a + 1;
-
         segVals = deviation(a:b);
         segVals = segVals(isfinite(segVals));
-
         if isempty(segVals)
             valMax(k) = NaN;
         else
             valMax(k) = min(segVals);
         end
     end
-
     segTable = table(startF, endF, extent, valMax, ...
         'VariableNames', {'StartFrame','EndFrame','FrameExtent','ValMaxDeviation'});
-
     segTable = sortrows(segTable, 'ValMaxDeviation', 'ascend');
 end
-
 % =========================================================
 % SAUVEGARDE ET EFFACEMENT DES RESULTATS
 % =========================================================
@@ -4297,119 +3433,87 @@ function save_selection_summary_plane( ...
         selection_summary, ...
         p, ...
         nPlanes)
-
     % ==========================================================
     % Sauvegarde UNIQUEMENT le selection_summary du plan p.
     %
     % Aucun autre champ de détection n'est modifié.
     % Les autres plans sont conservés.
     % ==========================================================
-
     if isempty(filePath)
         return;
     end
-
     % ==========================================================
     % Charger uniquement le champ existant si possible
     % ==========================================================
-
     % Le champ selection_summary peut ne pas encore exister dans le MAT.
     % Charger uniquement les variables presentes pour eviter le warning
     % MATLAB "Variable '...' not found" sans toucher aux autres champs.
     S = load_available_variables_peak_detection( ...
         filePath, ...
         {fieldName});
-
     % ==========================================================
     % Anciennes valeurs
     % ==========================================================
-
     if isfield(S,fieldName)
-
         oldField = ...
             S.(fieldName);
-
         if iscell(oldField)
-
             planeValues = ...
                 oldField(:);
-
         elseif nPlanes == 1
-
             planeValues = ...
                 {oldField};
-
         else
-
             planeValues = ...
                 cell(nPlanes,1);
         end
-
     else
-
         planeValues = ...
             cell(nPlanes,1);
     end
-
     % ==========================================================
     % Garantir nPlanes
     % ==========================================================
-
     if numel(planeValues) < nPlanes
-
         oldValues = ...
             planeValues;
-
         planeValues = ...
             cell(nPlanes,1);
-
         planeValues(1:numel(oldValues)) = ...
             oldValues(:);
-
     elseif numel(planeValues) > nPlanes
-
         planeValues = ...
             planeValues(1:nPlanes);
     end
-
     % ==========================================================
     % Nettoyage des anciens champs temporels, sur tous les plans.
     % Ne change aucune decision de selection des autres plans.
     % ==========================================================
     planeValues = ...
         strip_selection_summary_temporal_fields(planeValues);
-
     % Modifier uniquement le plan courant.
     planeValues{p} = ...
         strip_selection_summary_temporal_fields(selection_summary);
-
     saveStruct = ...
         struct();
-
     saveStruct.(fieldName) = ...
         planeValues;
-
     % ==========================================================
     % Sauvegarde
     % ==========================================================
-
     if exist(filePath,'file') == 2
-
         save( ...
             filePath, ...
             '-struct', ...
             'saveStruct', ...
             '-append');
-
     else
-
         save( ...
             filePath, ...
             '-struct', ...
             'saveStruct');
     end
 end
-
 function data = update_reconstructed_comment( ...
         data, ...
         m, ...
@@ -4418,11 +3522,9 @@ function data = update_reconstructed_comment( ...
         filePath_gcamp, ...
         filePath_electroporated, ...
         nPlanes)
-
     % ==========================================================
     % GCaMP
     % ==========================================================
-
     summary_gcamp = ...
         get_branch_plane_or_empty( ...
             data, ...
@@ -4430,16 +3532,12 @@ function data = update_reconstructed_comment( ...
             'selection_summary_gcamp_by_plane', ...
             m, ...
             p);
-
     if isstruct(summary_gcamp)
-
         summary_gcamp.comment = ...
             comment_value;
-
         data.gcamp_plane. ...
             selection_summary_gcamp_by_plane{m}{p} = ...
             summary_gcamp;
-
         save_selection_summary_plane( ...
             filePath_gcamp, ...
             'selection_summary_gcamp_by_plane', ...
@@ -4447,11 +3545,9 @@ function data = update_reconstructed_comment( ...
             p, ...
             nPlanes);
     end
-
     % ==========================================================
     % ELECTROPORATED
     % ==========================================================
-
     summary_electroporated = ...
         get_branch_plane_or_empty( ...
             data, ...
@@ -4459,16 +3555,12 @@ function data = update_reconstructed_comment( ...
             'selection_summary_electroporated_by_plane', ...
             m, ...
             p);
-
     if isstruct(summary_electroporated)
-
         summary_electroporated.comment = ...
             comment_value;
-
         data.electroporated_plane. ...
             selection_summary_electroporated_by_plane{m}{p} = ...
             summary_electroporated;
-
         save_selection_summary_plane( ...
             filePath_electroporated, ...
             'selection_summary_electroporated_by_plane', ...
@@ -4477,7 +3569,6 @@ function data = update_reconstructed_comment( ...
             nPlanes);
     end
 end
-
 function save_branch_plane_fields( ...
         filePath, ...
         data, ...
@@ -4486,100 +3577,70 @@ function save_branch_plane_fields( ...
         m, ...
         p, ...
         nPlanes)
-
     % ==========================================================
     % Save only detection variables, never load the entire results file.
     % Other variables in results_*.mat (raw fluorescence, masks, etc.)
     % remain untouched.
     % ==========================================================
-
     if isempty(filePath)
         return;
     end
-
     outdir = ...
         fileparts(filePath);
-
     if exist(outdir, 'dir') ~= 7
         mkdir(outdir);
     end
-
     existing = ...
         struct();
-
     if exist(filePath, 'file') == 2
-
         existing = ...
             load_available_variables_peak_detection( ...
                 filePath, ...
                 saveFields);
     end
-
     saveStruct = ...
         struct();
-
     for k = 1:numel(saveFields)
-
         fieldName = ...
             saveFields{k};
-
         if ~isfield(data, branchName) || ...
                 ~isfield(data.(branchName), fieldName) || ...
                 numel(data.(branchName).(fieldName)) < m || ...
                 isempty(data.(branchName).(fieldName){m}) || ...
                 ~iscell(data.(branchName).(fieldName){m}) || ...
                 numel(data.(branchName).(fieldName){m}) < p
-
             continue;
         end
-
         newValue = ...
             data.(branchName).(fieldName){m}{p};
-
         if isfield(existing, fieldName)
-
             oldField = ...
                 existing.(fieldName);
-
             if iscell(oldField)
-
                 planeValues = ...
                     oldField(:);
-
             elseif nPlanes == 1
-
                 planeValues = ...
                     {oldField};
-
             else
-
                 planeValues = ...
                     cell(nPlanes,1);
             end
-
         else
-
             planeValues = ...
                 cell(nPlanes,1);
         end
-
         if numel(planeValues) < nPlanes
-
             oldValues = ...
                 planeValues;
-
             planeValues = ...
                 cell(nPlanes,1);
-
             planeValues(1:numel(oldValues)) = ...
                 oldValues(:);
-
         elseif numel(planeValues) > nPlanes
-
             planeValues = ...
                 planeValues(1:nPlanes);
         end
-
         if startsWith(fieldName,'selection_summary_')
             % Nettoyer aussi les autres plans deja presents dans le MAT.
             planeValues = strip_selection_summary_temporal_fields(planeValues);
@@ -4587,36 +3648,28 @@ function save_branch_plane_fields( ...
         end
         planeValues{p} = ...
             newValue;
-
         saveStruct.(fieldName) = ...
             planeValues;
     end
-
     if isempty(fieldnames(saveStruct))
         return;
     end
-
     if exist(filePath, 'file') == 2
-
         save( ...
             filePath, ...
             '-struct', ...
             'saveStruct', ...
             '-append');
-
     else
-
         save( ...
             filePath, ...
             '-struct', ...
             'saveStruct');
     end
 end
-
 % =========================================================
 % RECONSTRUCTION COMBINED VERS GCAMP / ELECTROPORATED
 % =========================================================
-
 function [ ...
         data, ...
         has_new_gcamp_group, ...
@@ -4640,10 +3693,10 @@ function [ ...
         isort1_combined, ...
         isort2_combined, ...
         Sm_combined, ...
+        isort_motion_combined, ...
         selection_summary_combined, ...
         recording_keep_combined, ...
         nCombined)
-
     % Les matrices Combined peuvent être :
     %   - NOUVEAU FORMAT : toutes les cellules originales (nCombined lignes) ;
     %   - ancien format   : uniquement valid_combined.
@@ -4651,16 +3704,13 @@ function [ ...
     % Le nouveau format est conservé intégralement dans results_gcamp.mat
     % et results_electroporated.mat. valid_*_cells_by_plane et le
     % selection_summary indiquent ensuite quelles cellules sont retenues.
-
     has_new_gcamp_group = true;
     has_new_electroporated_group = true;
-
     nCombined = round(double(nCombined));
     if ~isscalar(nCombined) || ~isfinite(nCombined) || nCombined < 0
         error('reconstruct_gcamp_electroporated_from_combined:InvalidNCombined', ...
             'nCombined invalide.');
     end
-
     electroporated_indices_combined = ...
         round(double(electroporated_indices_combined(:)));
     electroporated_indices_combined = ...
@@ -4670,27 +3720,22 @@ function [ ...
             electroporated_indices_combined <= nCombined);
     electroporated_indices_combined = ...
         unique(electroporated_indices_combined,'stable');
-
     valid_combined = round(double(valid_combined(:)));
     valid_combined = valid_combined( ...
         isfinite(valid_combined) & ...
         valid_combined >= 1 & ...
         valid_combined <= nCombined);
     valid_combined = unique(valid_combined,'stable');
-
     if isempty(selection_summary_combined) || ...
             ~isstruct(selection_summary_combined)
         selection_summary_combined = struct();
     end
-
     all_combined_indices = (1:nCombined).';
     gcamp_indices_combined = ...
         setdiff(all_combined_indices,electroporated_indices_combined,'stable');
-
     nGcampOriginal = numel(gcamp_indices_combined);
     nElectroporatedOriginal = numel(electroporated_indices_combined);
     nValid = numel(valid_combined);
-
     % Déterminer le référentiel des matrices renvoyées par le tuner.
     nDataRows = 0;
     candidates = {DF_sg_combined,DF_raw_combined,F0_combined,Raster_combined};
@@ -4704,7 +3749,6 @@ function [ ...
     if nDataRows == 0 && ~isempty(noise_est_combined)
         nDataRows = numel(noise_est_combined);
     end
-
     if nDataRows == nCombined
         data_are_full = true;
         nSourceRows = nCombined;
@@ -4718,18 +3762,15 @@ function [ ...
              '(complet) ou %d (valid_cells).'], ...
             nDataRows,nCombined,nValid);
     end
-
     % Positions des cellules retenues dans la matrice réduite valid_combined.
     row_gcamp_valid = find(ismember(valid_combined,gcamp_indices_combined));
     row_electroporated_valid = ...
         find(ismember(valid_combined,electroporated_indices_combined));
-
     valid_gcamp_combined = valid_combined(row_gcamp_valid);
     [tf_gcamp,valid_gcamp_local] = ...
         ismember(valid_gcamp_combined,gcamp_indices_combined);
     valid_gcamp_local = valid_gcamp_local(tf_gcamp);
     valid_gcamp_local = valid_gcamp_local(:);
-
     valid_electroporated_combined = ...
         valid_combined(row_electroporated_valid);
     [tf_electroporated,valid_electroporated_local] = ...
@@ -4737,7 +3778,6 @@ function [ ...
     valid_electroporated_local = ...
         valid_electroporated_local(tf_electroporated);
     valid_electroporated_local = valid_electroporated_local(:);
-
     if data_are_full
         rows_gcamp_data = gcamp_indices_combined;
         rows_electroporated_data = electroporated_indices_combined;
@@ -4745,7 +3785,6 @@ function [ ...
         rows_gcamp_data = row_gcamp_valid;
         rows_electroporated_data = row_electroporated_valid;
     end
-
     % ==========================================================
     % GCaMP : toutes les traces de la population
     % ==========================================================
@@ -4762,7 +3801,6 @@ function [ ...
         Acttmp2_combined,rows_gcamp_data,nSourceRows);
     thresholds_gcamp = subset_detection_rows( ...
         thresholds_combined,rows_gcamp_data,nSourceRows);
-
     if data_are_full
         Raster_gcamp_kept = Raster_gcamp(valid_gcamp_local,:);
     else
@@ -4770,17 +3808,17 @@ function [ ...
     end
     MAct_gcamp = ...
         recompute_mact_from_raster(Raster_gcamp_kept,synchronous_frames);
-
     [isort1_gcamp,isort2_gcamp,Sm_gcamp] = ...
         subset_combined_sort(isort1_combined,isort2_combined, ...
             Sm_combined,row_gcamp_valid,nValid);
-
+    isort_motion_gcamp = ...
+        subset_combined_permutation( ...
+            isort_motion_combined,row_gcamp_valid,nValid);
     summary_gcamp = ...
         create_reconstructed_selection_summary( ...
             selection_summary_combined, ...
             gcamp_indices_combined, ...
             valid_gcamp_local);
-
     data.gcamp_plane.F0_gcamp_by_plane{m}{p} = F0_gcamp;
     data.gcamp_plane.noise_est_gcamp_by_plane{m}{p} = noise_est_gcamp;
     data.gcamp_plane.valid_gcamp_cells_by_plane{m}{p} = valid_gcamp_local;
@@ -4796,8 +3834,9 @@ function [ ...
         recording_keep_combined;
     data.gcamp_plane.isort1_gcamp_by_plane{m}{p} = isort1_gcamp;
     data.gcamp_plane.isort2_gcamp_by_plane{m}{p} = isort2_gcamp;
+    data.gcamp_plane.isort_motion_gcamp_by_plane{m}{p} = ...
+        isort_motion_gcamp;
     data.gcamp_plane.Sm_gcamp_by_plane{m}{p} = Sm_gcamp;
-
     % ==========================================================
     % Electroporated : toutes les traces de la population
     % ==========================================================
@@ -4815,7 +3854,6 @@ function [ ...
         Acttmp2_combined,rows_electroporated_data,nSourceRows);
     thresholds_electroporated = subset_detection_rows( ...
         thresholds_combined,rows_electroporated_data,nSourceRows);
-
     if data_are_full
         Raster_electroporated_kept = ...
             Raster_electroporated(valid_electroporated_local,:);
@@ -4825,17 +3863,17 @@ function [ ...
     MAct_electroporated = ...
         recompute_mact_from_raster( ...
             Raster_electroporated_kept,synchronous_frames);
-
     [isort1_electroporated,isort2_electroporated,Sm_electroporated] = ...
         subset_combined_sort(isort1_combined,isort2_combined, ...
             Sm_combined,row_electroporated_valid,nValid);
-
+    isort_motion_electroporated = ...
+        subset_combined_permutation( ...
+            isort_motion_combined,row_electroporated_valid,nValid);
     summary_electroporated = ...
         create_reconstructed_selection_summary( ...
             selection_summary_combined, ...
             electroporated_indices_combined, ...
             valid_electroporated_local);
-
     data.electroporated_plane.F0_electroporated_by_plane{m}{p} = ...
         F0_electroporated;
     data.electroporated_plane.noise_est_electroporated_by_plane{m}{p} = ...
@@ -4864,9 +3902,10 @@ function [ ...
         isort1_electroporated;
     data.electroporated_plane.isort2_electroporated_by_plane{m}{p} = ...
         isort2_electroporated;
+    data.electroporated_plane.isort_motion_electroporated_by_plane{m}{p} = ...
+        isort_motion_electroporated;
     data.electroporated_plane.Sm_electroporated_by_plane{m}{p} = ...
         Sm_electroporated;
-
     fprintf( ...
         ['Plane %d reconstructed from Combined: ' ...
          'GCaMP %d/%d, Electroporated %d/%d cells kept.\n'], ...
@@ -4876,16 +3915,13 @@ function [ ...
         numel(valid_electroporated_local), ...
         nElectroporatedOriginal);
 end
-
 function Y = subset_detection_rows(X,rows,nSourceRows)
     if isempty(X)
         Y = X;
         return;
     end
-
     rows = round(double(rows(:)));
     rows = rows(isfinite(rows) & rows>=1 & rows<=nSourceRows);
-
     if isvector(X) && numel(X)==nSourceRows && size(X,1)~=nSourceRows
         Y = X(rows);
         if iscolumn(X)
@@ -4893,22 +3929,18 @@ function Y = subset_detection_rows(X,rows,nSourceRows)
         end
         return;
     end
-
     if size(X,1) ~= nSourceRows
         error('subset_detection_rows:RowMismatch', ...
             'Champ de détection : %d lignes, attendu %d.', ...
             size(X,1),nSourceRows);
     end
-
     Y = X(rows,:);
 end
-
 function summary = ...
     create_reconstructed_selection_summary( ...
         summary_combined, ...
         population_indices_combined, ...
         valid_cells_local)
-
     % ==========================================================
     % Nouveau selection_summary dans le référentiel local.
     %
@@ -4919,135 +3951,106 @@ function summary = ...
     %   manual_status
     %   cutoff_status
     % ==========================================================
-
     population_indices_combined = ...
         round( ...
             double( ...
                 population_indices_combined(:)));
-
     population_indices_combined = ...
         population_indices_combined( ...
             isfinite(population_indices_combined) & ...
             population_indices_combined >= 1);
-
     nLocal = ...
         numel( ...
             population_indices_combined);
-
     % ==========================================================
     % Cellules réellement retenues
     % ==========================================================
-
     valid_cells_local = ...
         round( ...
             double( ...
                 valid_cells_local(:)));
-
     valid_cells_local = ...
         valid_cells_local( ...
             isfinite(valid_cells_local) & ...
             valid_cells_local >= 1 & ...
             valid_cells_local <= nLocal);
-
     valid_cells_local = ...
         unique( ...
             valid_cells_local, ...
             'stable');
-
     % ==========================================================
     % Statuts
     % ==========================================================
-
     manual_status = ...
         zeros( ...
             nLocal, ...
             1);
-
     cutoff_status = ...
         zeros( ...
             nLocal, ...
             1);
-
     if ~isempty(summary_combined) && ...
             isstruct(summary_combined)
-
         if isfield( ...
                 summary_combined, ...
                 'manual_status') && ...
                 ~isempty(summary_combined.manual_status)
-
             tmp = ...
                 summary_combined.manual_status(:);
-
             valid_source = ...
                 population_indices_combined <= ...
                 numel(tmp);
-
             local_idx = ...
                 find(valid_source);
-
             manual_status(local_idx) = ...
                 tmp( ...
                     population_indices_combined( ...
                         valid_source));
         end
-
         if isfield( ...
                 summary_combined, ...
                 'cutoff_status') && ...
                 ~isempty(summary_combined.cutoff_status)
-
             tmp = ...
                 summary_combined.cutoff_status(:);
-
             valid_source = ...
                 population_indices_combined <= ...
                 numel(tmp);
-
             local_idx = ...
                 find(valid_source);
-
             cutoff_status(local_idx) = ...
                 tmp( ...
                     population_indices_combined( ...
                         valid_source));
         end
     end
-
     % ==========================================================
     % Etat final réellement sauvegardé
     % ==========================================================
-
     effective_status = ...
         -ones( ...
             nLocal, ...
             1);
-
     effective_status(valid_cells_local) = ...
         +1;
-
     % ==========================================================
     % Construction du summary local minimal
     % ==========================================================
-
     summary = struct();
     summary.manual_status = manual_status;
     summary.cutoff_status = cutoff_status;
     summary.effective_status = effective_status;
-
     if isstruct(summary_combined) && isfield(summary_combined,'comment')
         summary.comment = summary_combined.comment;
     else
         summary.comment = '';
     end
 end
-
 function MAct = recompute_mact_from_raster(Raster, synchronous_frames)
     if isempty(Raster)
         MAct = zeros(1,0);
         return;
     end
-
     Nz = size(Raster, 2);
     if Nz > synchronous_frames
         MAct = zeros(1, Nz - synchronous_frames);
@@ -5056,6 +4059,32 @@ function MAct = recompute_mact_from_raster(Raster, synchronous_frames)
         end
     else
         MAct = zeros(1,0);
+    end
+end
+function isortSubset = subset_combined_permutation( ...
+        combinedPermutation,subset_rows,nCombinedKept)
+    % Sous-selectionne une permutation Combined sans recalculer la metrique.
+    % combinedPermutation reference les lignes de valid_combined.
+    % subset_rows sont les lignes de valid_combined appartenant a la
+    % population locale. La sortie reference les lignes de cette population.
+    subset_rows = subset_rows(:);
+    n = numel(subset_rows);
+    isortSubset = [];
+    if n == 0
+        return;
+    end
+    if ~isequal(sort(double(combinedPermutation(:))),(1:nCombinedKept)')
+        combinedPermutation = (1:nCombinedKept)';
+    end
+    orderedSubsetRows = combinedPermutation( ...
+        ismember(combinedPermutation,subset_rows));
+    [tf,isortSubset] = ismember(orderedSubsetRows,subset_rows);
+    if ~all(tf) || numel(isortSubset) ~= n
+        warning('subset_combined_permutation:InvalidIndex', ...
+            'Permutation Combined incoherente : ordre local utilise.');
+        isortSubset = (1:n)';
+    else
+        isortSubset = isortSubset(:);
     end
 end
 
@@ -5094,104 +4123,249 @@ function [isort1,isort2,Sm] = subset_combined_sort( ...
         end
     end
 end
-
-
+% =========================================================
+% RECAP : NOUVEAU FORMAT SCALAIRE, UNE LIGNE PAR PLAN
+% =========================================================
+function recap = initialize_recap_scalar_columns(recap)
+    if ~istable(recap)
+        error( ...
+            'run_gcamp_peak_detection:InvalidRecap', ...
+            'recap_all_animal doit etre une table.');
+    end
+    nRows = height(recap);
+    required_base = {'Line','Animal','Date','TSeries','Comment'};
+    missing_base = setdiff( ...
+        required_base, ...
+        recap.Properties.VariableNames, ...
+        'stable');
+    if ~isempty(missing_base)
+        error( ...
+            'run_gcamp_peak_detection:MissingRecapColumns', ...
+            'Colonnes recap manquantes : %s', ...
+            strjoin(missing_base,', '));
+    end
+    if ~ismember('Plane',recap.Properties.VariableNames)
+        recap.Plane = nan(nRows,1);
+    elseif ~(isnumeric(recap.Plane) || islogical(recap.Plane)) || ...
+            ~isvector(recap.Plane)
+        error( ...
+            'run_gcamp_peak_detection:InvalidRecapPlane', ...
+            ['Plane doit etre une colonne numerique scalaire par ligne. ' ...
+             'Aucun ancien format n''est migre.']);
+    else
+        recap.Plane = double(recap.Plane(:));
+    end
+    if ~ismember('recording_keep',recap.Properties.VariableNames)
+        recap.recording_keep = nan(nRows,1);
+    elseif ~(isnumeric(recap.recording_keep) || ...
+            islogical(recap.recording_keep)) || ...
+            ~isvector(recap.recording_keep)
+        error( ...
+            'run_gcamp_peak_detection:InvalidRecapKeep', ...
+            ['recording_keep doit etre une colonne numerique scalaire ' ...
+             'par ligne. Aucun ancien format cell n''est accepte.']);
+    else
+        recap.recording_keep = double(recap.recording_keep(:));
+        invalid = ~isnan(recap.recording_keep) & ...
+            ~ismember(recap.recording_keep,[0 1]);
+        if any(invalid)
+            error( ...
+                'run_gcamp_peak_detection:InvalidRecapKeepValue', ...
+                'recording_keep doit contenir seulement NaN, 0 ou 1.');
+        end
+    end
+    if ~ismember('comment_saved',recap.Properties.VariableNames)
+        recap.comment_saved = strings(nRows,1);
+    elseif ~isstring(recap.comment_saved) || ...
+            ~isvector(recap.comment_saved)
+        error( ...
+            'run_gcamp_peak_detection:InvalidRecapCommentSaved', ...
+            ['comment_saved doit etre une colonne string scalaire par ' ...
+             'ligne. Aucun ancien format cell n''est accepte.']);
+    else
+        recap.comment_saved = recap.comment_saved(:);
+    end
+end
+function [recap,row_idx] = ensure_recap_recording_plane_rows( ...
+        recap,date_value,tseries_value,nPlanes)
+    row_idx = [];
+    if ~istable(recap) || isempty(recap)
+        return;
+    end
+    recap = initialize_recap_scalar_columns(recap);
+    old_rows = find_recap_recording_rows( ...
+        recap,date_value,tseries_value);
+    if isempty(old_rows)
+        return;
+    end
+    nPlanes = max(1,round(double(nPlanes)));
+    old_block = recap(old_rows,:);
+    % Nouveau format deja construit : exactement une ligne pour chaque plan.
+    expected_planes = (0:nPlanes-1).';
+    if height(old_block) == nPlanes && ...
+            all(isfinite(old_block.Plane)) && ...
+            isequal(double(old_block.Plane(:)),expected_planes)
+        row_idx = old_rows;
+        return;
+    end
+    % Recap frais : une seule ligne de recording, sans plan encore affecte.
+    % On construit directement le nouveau format. Ce n'est pas une migration
+    % d'un ancien format : aucune cellule contenant plusieurs plans n'est lue.
+    if height(old_block) ~= 1 || ...
+            ~(isnan(old_block.Plane(1)))
+        error( ...
+            'run_gcamp_peak_detection:InvalidRecapPlaneRows', ...
+            ['Le recap du recording doit etre soit une ligne fraiche avec ' ...
+             'Plane=NaN, soit exactement %d lignes avec Plane=0:%d.'], ...
+            nPlanes, ...
+            nPlanes-1);
+    end
+    base_row = old_block(1,:);
+    new_block = base_row(ones(nPlanes,1),:);
+    fields_to_blank = {'Line','Animal','Date','TSeries','Comment'};
+    if nPlanes > 1
+        for f = 1:numel(fields_to_blank)
+            fieldName = fields_to_blank{f};
+            if ismember(fieldName,new_block.Properties.VariableNames)
+                if ~isstring(new_block.(fieldName))
+                    error( ...
+                        'run_gcamp_peak_detection:InvalidRecapTextColumn', ...
+                        '%s doit etre une colonne string.', ...
+                        fieldName);
+                end
+                new_block.(fieldName)(2:end) = "";
+            end
+        end
+    end
+    new_block.Plane = expected_planes;
+    new_block.recording_keep = nan(nPlanes,1);
+    new_block.comment_saved = strings(nPlanes,1);
+    [recap,row_idx] = replace_recap_recording_rows( ...
+        recap,old_rows,new_block);
+end
+function rows = find_recap_recording_rows( ...
+        recap,date_value,tseries_value)
+    rows = [];
+    if ~istable(recap) || isempty(recap) || ...
+            ~all(ismember({'Date','TSeries'}, ...
+                          recap.Properties.VariableNames))
+        return;
+    end
+    dates_full = fill_down_recap_strings_run(recap.Date);
+    tseries_full = fill_down_recap_strings_run(recap.TSeries);
+    current_date = normalize_recap_date(date_value);
+    current_tseries = string(get_tseries_basename(tseries_value));
+    current_tseries = strtrim(current_tseries);
+    if strlength(current_tseries)==0
+        return;
+    end
+    nRows = height(recap);
+    date_matches = false(nRows,1);
+    tseries_matches = false(nRows,1);
+    for rr = 1:nRows
+        date_matches(rr) = strcmpi( ...
+            normalize_recap_date(dates_full(rr)), ...
+            current_date);
+        tseries_matches(rr) = strcmpi( ...
+            string(get_tseries_basename(tseries_full(rr))), ...
+            current_tseries);
+    end
+    rows = find(date_matches & tseries_matches);
+end
+function values = fill_down_recap_strings_run(values)
+    if ~isstring(values)
+        error( ...
+            'run_gcamp_peak_detection:InvalidRecapTextColumn', ...
+            'Les colonnes descriptives du recap doivent etre des strings.');
+    end
+    values = strtrim(values(:));
+    for rr = 2:numel(values)
+        if ismissing(values(rr)) || values(rr)==""
+            values(rr) = values(rr-1);
+        end
+    end
+end
+function [recap,new_rows] = replace_recap_recording_rows( ...
+        recap,old_rows,replacement)
+    new_rows = [];
+    if isempty(old_rows)
+        return;
+    end
+    old_rows = unique(old_rows(:),'stable');
+    first_row = old_rows(1);
+    mask = false(height(recap),1);
+    mask(old_rows) = true;
+    n_before = nnz(~mask(1:first_row-1));
+    kept = recap(~mask,:);
+    if n_before==0
+        before = kept([],:);
+    else
+        before = kept(1:n_before,:);
+    end
+    if n_before >= height(kept)
+        after = kept([],:);
+    else
+        after = kept(n_before+1:end,:);
+    end
+    recap = [before; replacement; after];
+    new_rows = (n_before+1:n_before+height(replacement)).';
+end
 % =========================================================
 % COMMENTAIRE RECAPITULATIF DU RECORDING
 % =========================================================
-
 function [comment_text, row_idx] = get_recap_comment_for_record( ...
-        recap_all_animal, date_value, tseries_value)
-
+        recap_all_animal,date_value,tseries_value)
     comment_text = '';
-    row_idx = [];
-
-    if ~istable(recap_all_animal) || isempty(recap_all_animal) || ...
-            ~all(ismember({'Date','TSeries'}, ...
-                          recap_all_animal.Properties.VariableNames))
+    row_idx = find_recap_recording_rows( ...
+        recap_all_animal,date_value,tseries_value);
+    if isempty(row_idx) || ...
+            ~ismember('Comment',recap_all_animal.Properties.VariableNames)
         return;
     end
-
-    current_tseries = string(get_tseries_basename(tseries_value));
-    current_tseries = strtrim(current_tseries);
-
-    if strlength(current_tseries) == 0
-        return;
+    if ~isstring(recap_all_animal.Comment)
+        error( ...
+            'run_gcamp_peak_detection:InvalidRecapComment', ...
+            'La colonne Comment du recap doit etre une colonne string.');
     end
-
-    nRows = height(recap_all_animal);
-    recap_tseries = strings(nRows,1);
-
-    for rr = 1:nRows
-        recap_tseries(rr) = string( ...
-            get_tseries_basename(recap_all_animal.TSeries(rr)));
-    end
-
-    recap_tseries = strtrim(recap_tseries);
-    tseries_matches = find(strcmpi(recap_tseries,current_tseries));
-
-    if isempty(tseries_matches)
-        return;
-    end
-
-    % Exiger Date ET TSeries : jamais attribuer les valeurs au mauvais
-    % enregistrement en cas d'homonyme ou de date differente.
-    current_date = normalize_recap_date(date_value);
-    recap_dates = strings(numel(tseries_matches),1);
-
-    for jj = 1:numel(tseries_matches)
-        recap_dates(jj) = normalize_recap_date( ...
-            recap_all_animal.Date(tseries_matches(jj)));
-    end
-
-    matches = tseries_matches(strcmpi(recap_dates,current_date));
-    if numel(matches) ~= 1
-        if numel(matches) > 1
-            warning('run_gcamp_peak_detection:AmbiguousRecapRow', ...
-                'Date + TSeries non uniques dans recap_all_animal. Ligne non modifiee.');
-        end
-        return;
-    end
-    row_idx = matches(1);
-
-    % La colonne Comment du recap est facultative et reste independante
-    % de comment_saved (commentaire de detection par plan).
-    if ~ismember('Comment',recap_all_animal.Properties.VariableNames)
-        return;
-    end
-    comment_value = recap_all_animal.Comment(row_idx);
-
-    if iscell(comment_value)
-        if isempty(comment_value)
+    for k = 1:numel(row_idx)
+        comment_value = recap_all_animal.Comment(row_idx(k));
+        if ~ismissing(comment_value) && ...
+                strlength(strtrim(comment_value)) > 0
+            comment_text = char(comment_value);
             return;
         end
-        comment_value = comment_value{1};
-    end
-
-    comment_value = string(comment_value);
-
-    if ~isempty(comment_value) && ~ismissing(comment_value(1))
-        comment_text = char(comment_value(1));
     end
 end
-
-
 % =========================================================
-% RECAP : UNE LIGNE PAR RECORDING, UNE CELLULE PAR PLAN
+% RECAP : MISE A JOUR DES INFORMATIONS PLAN PAR PLAN
 % =========================================================
 function recap_all_animal = update_recap_detection_row( ...
         recap_all_animal,row_idx,data,m,nPlanes,processCombined)
-
-    keep_by_plane = cell(nPlanes,1);
-    comment_by_plane = repmat({''},nPlanes,1);
-
+    if ~istable(recap_all_animal) || isempty(row_idx)
+        return;
+    end
+    recap_all_animal = initialize_recap_scalar_columns(recap_all_animal);
     for pp = 1:nPlanes
-        % Priorite aux decisions individuelles, sans recopier le statut
-        % d'un autre plan ou convertir [] en 0.
-        keep_by_plane{pp} = get_recording_keep_for_plane(data,m,pp);
-
-        % Meme branche que celle selectionnee pour le signal du plan :
-        % Combined s'il existe et est demande, sinon GCaMP.
+        plane_number = pp - 1;
+        local_idx = row_idx( ...
+            recap_all_animal.Plane(row_idx) == plane_number);
+        if numel(local_idx) ~= 1
+            error( ...
+                'run_gcamp_peak_detection:MissingRecapPlaneRow', ...
+                ['Le recap doit contenir exactement une ligne pour le ' ...
+                 'plan %d du recording courant.'], ...
+                plane_number);
+        end
+        target_row = local_idx(1);
+        % recording_keep : une valeur scalaire pour ce plan.
+        keep_value = get_recording_keep_for_plane(data,m,pp);
+        if isempty(keep_value)
+            recap_all_animal.recording_keep(target_row) = NaN;
+        else
+            recap_all_animal.recording_keep(target_row) = double(keep_value);
+        end
+        % Commentaire de detection du plan courant.
+        comment_value = "";
         useCombined = processCombined && ~isempty( ...
             get_branch_plane_or_empty(data,'combined_plane', ...
                 'F_combined_by_plane',m,pp));
@@ -5200,7 +4374,6 @@ function recap_all_animal = update_recap_detection_row( ...
         else
             branch_names = {'gcamp','combined'};
         end
-
         for bb = 1:numel(branch_names)
             name = branch_names{bb};
             if strcmp(name,'combined') && ~processCombined
@@ -5212,47 +4385,97 @@ function recap_all_animal = update_recap_detection_row( ...
             if ~isstruct(summary) || isempty(summary)
                 continue;
             end
-            % Un commentaire vide d'un summary valide est intentionnel :
-            % ne pas restaurer un commentaire obsolete de l'autre branche.
             if isfield(summary,'comment') && ~isempty(summary.comment)
-                comment_by_plane{pp} = summary.comment;
+                comment_value = recap_comment_to_scalar_string_run( ...
+                    summary.comment);
+            else
+                comment_value = "";
             end
             break;
         end
+        recap_all_animal.comment_saved(target_row) = comment_value;
     end
-
-    % Indexation par accolades : chaque ligne contient elle-meme un
-    % cell(nPlanes,1), et non nPlanes lignes supplementaires dans la table.
-    recap_all_animal.recording_keep{row_idx} = keep_by_plane;
-    recap_all_animal.comment_saved{row_idx} = comment_by_plane;
 end
-
-
+function value = recap_comment_to_scalar_string_run(value)
+    if isempty(value)
+        value = "";
+        return;
+    end
+    while iscell(value) && numel(value) == 1
+        value = value{1};
+        if isempty(value)
+            value = "";
+            return;
+        end
+    end
+    if iscell(value)
+        parts = strings(numel(value),1);
+        for i = 1:numel(value)
+            parts(i) = recap_comment_to_scalar_string_run(value{i});
+        end
+        parts(ismissing(parts)) = "";
+        value = strjoin(parts,newline);
+        return;
+    end
+    if isstring(value)
+        parts = value(:);
+        parts(ismissing(parts)) = "";
+        if numel(parts) == 1
+            value = parts(1);
+        else
+            value = strjoin(parts,newline);
+        end
+        return;
+    end
+    if ischar(value)
+        if size(value,1) <= 1
+            value = string(value);
+        else
+            parts = cellstr(value);
+            parts = cellfun(@deblank,parts,'UniformOutput',false);
+            value = string(strjoin(parts,newline));
+        end
+        return;
+    end
+    if isnumeric(value) || islogical(value)
+        if isscalar(value)
+            value = string(value);
+        else
+            value = string(mat2str(value));
+        end
+        return;
+    end
+    try
+        value = string(value);
+        if numel(value) > 1
+            parts = value(:);
+            parts(ismissing(parts)) = "";
+            value = strjoin(parts,newline);
+        elseif ismissing(value)
+            value = "";
+        end
+    catch
+        value = "";
+    end
+end
 function name = get_tseries_basename(value)
-
     name = '';
-
     while iscell(value)
         if isempty(value)
             return;
         end
         value = value{1};
     end
-
     if isempty(value)
         return;
     end
-
     value = char(string(value));
     value = strtrim(value);
-
     if isempty(value)
         return;
     end
-
     value = regexprep(value,'[\\/]+$','');
     [~,name] = fileparts(value);
-
     % Si la valeur fournie est deja seulement un nom de TSeries,
     % fileparts le restitue normalement. Ce fallback couvre les cas
     % pathologiques ou aucun basename n'est obtenu.
@@ -5260,10 +4483,7 @@ function name = get_tseries_basename(value)
         name = value;
     end
 end
-
-
 function date_text = normalize_recap_date(value)
-
     while iscell(value)
         if isempty(value)
             date_text = "";
@@ -5271,7 +4491,6 @@ function date_text = normalize_recap_date(value)
         end
         value = value{1};
     end
-
     if isdatetime(value)
         try
             date_text = string(value,'dd-MM-yyyy');
@@ -5281,94 +4500,72 @@ function date_text = normalize_recap_date(value)
     else
         date_text = string(value);
     end
-
     if isempty(date_text) || ismissing(date_text(1))
         date_text = "";
         return;
     end
-
     date_text = strtrim(date_text(1));
 end
-
-
 % =========================================================
 % VIEWER, CHOIX UTILISATEUR ET PREVIEW
 % =========================================================
-
 function [viewer_mode, skip_plane] = ask_viewer(has_detection, record_label, p, cell_type)
-
     viewer_mode = false;
     skip_plane  = false;
-
     if ~has_detection
         return;
     end
-
     if nargin < 2 || isempty(record_label)
         record_label = 'record';
     end
-
     if nargin < 3 || isempty(p)
         p = 0;
     end
-
     if nargin < 4 || isempty(cell_type)
         cell_type = 'plane';
     end
-
     plane_label = sprintf('plane %d', p);
-
     msg = sprintf(['%s - %s\n\n' ...
                    'Existing %s detection found.\n\n' ...
                    'What do you want to do?'], ...
                    record_label, plane_label, cell_type);
-
     answer = questdlg( ...
         msg, ...
         'Existing detection', ...
         'Viewer', ...
         'Load only', ...
         'Load only');
-
     switch answer
         case 'Viewer'
             viewer_mode = true;
             skip_plane  = false;
-
         otherwise
             viewer_mode = false;
             skip_plane  = true;
     end
 end
-
 function action = ask_existing_detection_action_global(record_label)
-
     if nargin < 1 || isempty(record_label)
         record_label = 'record';
     end
-
     msg = sprintf([ ...
         '%s\n\n' ...
         'Existing peak detection was found.\n\n' ...
         'What do you want to do for all existing detections?'], ...
         record_label);
-
     answer = questdlg( ...
         msg, ...
         'Existing detection - global mode', ...
         'Viewer', ...
         'Load only', ...
         'Load only');
-
     switch answer
         case 'Viewer'
             action = 'viewer';
-
         otherwise
             action = 'load_only';
     end
 end
-
 function call_random_peak_preview( ...
         valid_cells, ...
         DF_sg, ...
@@ -5388,70 +4585,51 @@ function call_random_peak_preview( ...
         plane_index, ...
         record_label, ...
         modified_plane)
-
     % ==========================================================
     % Defaults
     % ==========================================================
-
     if nargin < 18 || ...
             isempty(modified_plane)
-
         modified_plane = ...
             false;
     end
-
     modified_plane = ...
         logical( ...
             modified_plane(1));
-
-
     % ==========================================================
     % Nothing to display
     % ==========================================================
-
     if isempty(DF_sg) || isempty(valid_cells)
-
         fprintf( ...
             '%s - plane %d: preview skipped, DF/valid_cells unavailable.\n', ...
             record_label, ...
             plane_index-1);
-
         return;
     end
-
-
     % Les results_*.mat peuvent maintenant contenir toutes les cellules.
     % create_random_peak_preview conserve son contrat historique :
     % matrices réduites aux valid_cells + IDs originaux dans valid_cells.
     DF_preview = DF_sg;
     Acttmp2_preview = Acttmp2;
     thresholds_preview = thresholds;
-
     valid_preview = round(double(valid_cells(:)));
     valid_preview = valid_preview( ...
         isfinite(valid_preview) & valid_preview>=1);
-
     if ~isempty(valid_preview) && ...
             size(DF_sg,1) ~= numel(valid_preview) && ...
             max(valid_preview) <= size(DF_sg,1)
-
         DF_preview = DF_sg(valid_preview,:);
-
         if iscell(Acttmp2) && max(valid_preview) <= numel(Acttmp2)
             Acttmp2_preview = Acttmp2(valid_preview);
         end
-
         if ~isempty(thresholds) && max(valid_preview) <= numel(thresholds)
             thresholds_preview = thresholds(valid_preview);
         end
     end
-
     % ==========================================================
     % Random peak preview
     % ==========================================================
-
     try
-
         create_random_peak_preview( ...
             valid_cells, ...
             DF_preview, ...
@@ -5470,9 +4648,7 @@ function call_random_peak_preview( ...
             age, ...
             plane_index - 1, ...
             modified_plane);
-
     catch ME
-
         warning( ...
             ['%s - plane %d: impossible de créer les ' ...
              'figures de détection : %s'], ...

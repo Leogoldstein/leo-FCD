@@ -7,259 +7,248 @@ function save_selected_groups( ...
         selection_mode, ...
         include_electroporated, ...
         recap_all)
-
     %==============================================================
     % Vérifications
     %==============================================================
-
     if isempty(selected_groups) || ~isstruct(selected_groups)
-
         fprintf( ...
             'selected_groups vide : aucune sauvegarde.\n');
-
         return;
     end
-
     if ~isstruct(selection_mode)
         return;
     end
-
+    if nargin < 8 || isempty(recap_all)
+        warning( ...
+            'save_selected_groups:MissingRecap', ...
+            'recap_all est vide : aucune sauvegarde.');
+        return;
+    end
+    if ~isstruct(recap_all)
+        error( ...
+            'save_selected_groups:InvalidRecap', ...
+            'recap_all doit etre une structure organisee par type.');
+    end
     type_names = fieldnames(selected_groups);
-
-
     %==============================================================
     % Suffixe electroporated / non-electroporated
     %==============================================================
-
     if include_electroporated
-
         electroporated_name = 'electroporated';
-
     else
-
         electroporated_name = 'non-electroporated';
-
     end
-
-
     %==============================================================
     % Boucle sur les types présents
     %==============================================================
-
     for t = 1:numel(type_names)
-
         current_type = type_names{t};
-
-
         %==========================================================
         % Sauvegarde uniquement en mode preselected
         %==========================================================
-
-        if ~isfield(selection_mode, current_type)
+        if ~isfield(selection_mode,current_type)
             continue;
         end
-
         current_selection_mode = ...
             selection_mode.(current_type);
-
-        if ~strcmpi(current_selection_mode, 'preselected')
+        if ~strcmpi(current_selection_mode,'preselected')
             continue;
         end
-
-
+        %==========================================================
+        % Vérifier recap_all du type courant
+        %
+        % Nouvelle structure :
+        %   recap_all.FCD
+        %   recap_all.SHAM
+        %   recap_all.WT
+        %==========================================================
+        if ~isfield(recap_all,current_type)
+            warning( ...
+                'save_selected_groups:MissingRecapType', ...
+                ['recap_all.%s est absent. ' ...
+                 'Sauvegarde du type annulée.'], ...
+                current_type);
+            continue;
+        end
+        if ~istable(recap_all.(current_type))
+            warning( ...
+                'save_selected_groups:InvalidRecapType', ...
+                ['recap_all.%s doit etre une table. ' ...
+                 'Sauvegarde du type annulée.'], ...
+                current_type);
+            continue;
+        end
         %==========================================================
         % Retrouver le root folder
         %==========================================================
-
         root_idx = [];
-
         for i = 1:numel(choices)
-
             choice = choices(i);
-
             if choice < 1 || choice > numel(group_order)
                 continue;
             end
-
-            if strcmpi(group_order{choice}, current_type)
-
+            if strcmpi(group_order{choice},current_type)
                 root_idx = i;
-
                 break;
-
             end
-
         end
-
         if isempty(root_idx) || root_idx > numel(root_folders)
-
             warning( ...
                 'save_selected_groups:RootFolderNotFound', ...
                 'Root folder introuvable pour %s.', ...
                 current_type);
-
             continue;
-
         end
-
         current_root_folder = root_folders{root_idx};
-
         if isempty(current_root_folder)
             continue;
         end
-
-
         %==========================================================
         % Age group
         %==========================================================
-
         current_age_group = '';
-
         if isstruct(age_group) && ...
-                isfield(age_group, current_type)
-
+                isfield(age_group,current_type)
             current_age_group = ...
                 age_group.(current_type);
-
         end
-
         if isempty(current_age_group)
-
             current_age_group = 'all_ages';
-
         end
-
-
         %==========================================================
         % Nettoyage des noms
         %==========================================================
-
         current_age_group = strrep( ...
             char(string(current_age_group)), ...
-            ' ', '_');
-
+            ' ', ...
+            '_');
         current_selection_mode = strrep( ...
             char(string(current_selection_mode)), ...
-            ' ', '_');
-
-
+            ' ', ...
+            '_');
         %==========================================================
         % Nom du fichier
         %==========================================================
-
         file_name = sprintf( ...
             'selected_groups_%s_%s_%s.mat', ...
             current_age_group, ...
             current_selection_mode, ...
             electroporated_name);
-
         save_path = fullfile( ...
             current_root_folder, ...
             file_name);
-
-
+        %==========================================================
+        % Construire uniquement les structures du type courant
+        %
+        % Exemple pour FCD :
+        %
+        %   selected_groups.FCD
+        %   recap_all.FCD
+        %
+        % Les autres types ne sont pas copiés dans ce fichier.
+        %==========================================================
+        selected_groups_current = struct();
+        selected_groups_current.(current_type) = ...
+            selected_groups.(current_type);
+        recap_all_current = struct();
+        recap_all_current.(current_type) = ...
+            recap_all.(current_type);
+        %==========================================================
+        % Structure utilisée pour conserver les noms des variables
+        % MATLAB :
+        %
+        %   selected_groups
+        %   recap_all
+        %==========================================================
+        variables_to_save = struct();
+        variables_to_save.selected_groups = ...
+            selected_groups_current;
+        variables_to_save.recap_all = ...
+            recap_all_current;
         %==========================================================
         % Confirmation obligatoire
         %==========================================================
-
-        file_exists = exist(save_path, 'file') == 2;
-
+        file_exists = ...
+            exist(save_path,'file') == 2;
         if file_exists
-
             question = sprintf( ...
                 ['Le fichier existe déjà :\n\n%s\n\n' ...
-                 'Voulez-vous mettre à jour selected_groups ' ...
-                 'et recap_all ?\n\n' ...
-                 'Les autres variables seront conservées.'], ...
-                save_path);
-
+                 'Voulez-vous mettre à jour selected_groups.%s ' ...
+                 'et recap_all.%s ?\n\n' ...
+                 'Les autres variables du fichier seront conservées.'], ...
+                save_path, ...
+                current_type, ...
+                current_type);
         else
-
             question = sprintf( ...
-                ['Voulez-vous sauvegarder selected_groups ' ...
-                 'et recap_all dans le fichier suivant ?\n\n%s'], ...
+                ['Voulez-vous sauvegarder selected_groups.%s ' ...
+                 'et recap_all.%s dans le fichier suivant ?\n\n%s'], ...
+                current_type, ...
+                current_type, ...
                 save_path);
-
         end
-
         answer = questdlg( ...
             question, ...
             'Confirmation de sauvegarde', ...
             'Oui', ...
             'Non', ...
             'Non');
-
-
         %==========================================================
         % Annulation : Non ou fermeture de la fenêtre
         %==========================================================
-
-        if ~strcmp(answer, 'Oui')
-
+        if ~strcmp(answer,'Oui')
             fprintf( ...
                 'Sauvegarde annulée :\n%s\n', ...
                 save_path);
-
             continue;
-
         end
-
-
         %==========================================================
         % Sauvegarde confirmée
         %==========================================================
-
         try
-
-            if exist(save_path, 'file') == 2
-
+            if file_exists
                 %--------------------------------------------------
-                % Fichier existant :
-                % Ajouter ou actualiser les deux variables
-                % Conserver toutes les autres variables
+                % Fichier existant
+                %
+                % selected_groups et recap_all sont tous les deux
+                % remplacés par leur structure du type courant.
+                %
+                % Toutes les autres variables présentes dans le MAT
+                % sont conservées.
                 %--------------------------------------------------
-
                 save( ...
                     save_path, ...
-                    'selected_groups', ...
-                    'recap_all', ...
+                    '-struct', ...
+                    'variables_to_save', ...
                     '-append');
-
                 fprintf( ...
-                    ['selected_groups et recap_all ' ...
+                    ['selected_groups.%s et recap_all.%s ' ...
                      'mis à jour :\n%s\n'], ...
+                    current_type, ...
+                    current_type, ...
                     save_path);
-
             else
-
                 %--------------------------------------------------
-                % Nouveau fichier :
-                % Créer en format MATLAB v7.3
+                % Nouveau fichier
                 %--------------------------------------------------
-
                 save( ...
                     save_path, ...
-                    'selected_groups', ...
-                    'recap_all', ...
+                    '-struct', ...
+                    'variables_to_save', ...
                     '-v7.3');
-
                 fprintf( ...
-                    ['selected_groups et recap_all ' ...
+                    ['selected_groups.%s et recap_all.%s ' ...
                      'sauvegardés :\n%s\n'], ...
+                    current_type, ...
+                    current_type, ...
                     save_path);
-
             end
-
         catch ME
-
             warning( ...
                 'save_selected_groups:SaveFailed', ...
                 'Échec de la sauvegarde : %s\n%s', ...
                 save_path, ...
                 ME.message);
-
         end
-
     end
-
 end

@@ -48,7 +48,7 @@ end
         include_electroporated);
 
 
-% ============================================================
+%% ============================================================
 % CONSTRUCTION ET DATA PROCESSING
 %
 % Ignoré si selected_groups a été rechargé
@@ -111,12 +111,12 @@ if ~selected_groups_reloaded
             processing_mode);
 
 
-    % --------------------------------------------------------
+    %% --------------------------------------------------------
     % PEAK DETECTION
     % ---------------------------------------------------------
-    detection_mode = 'load_only';
+    %detection_mode = 'load_only';
     %detection_mode = 'interactive';
-    %detection_mode = 'viewer';
+    detection_mode = 'viewer';
     %detection_mode = 'clear';
     [selected_groups, recap_all] = ...
         DF_peak_detection( ...
@@ -126,7 +126,7 @@ if ~selected_groups_reloaded
             recap_all, ...
             detection_mode);
 
-    % ============================================================
+    %% ============================================================
     % Trier selected_groups selon recording_keep
     % ============================================================
     

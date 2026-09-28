@@ -3,7 +3,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
           has_new_outputs, selected_signal, ...
           selection_summary, ...
           comment_modified, recording_keep_out, recording_keep_modified, ...
-          isort1_plane, isort2_plane, Sm_plane] = ...
+          isort1_plane, isort2_plane, Sm_plane, isort_motion_plane] = ...
     peak_detection_tuner( ...
         type, ...
         line, ...
@@ -54,7 +54,8 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         include_stims, ...
         stim_frames_global, ...
         recap_comment_saved, ...
-        auto_confirm_after_processing)
+        auto_confirm_after_processing, ...
+        isort_motion_saved)
 
     %==============================================================
     % Options
@@ -82,6 +83,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     isort1_plane = [];
     isort2_plane = [];
     Sm_plane = [];
+    isort_motion_plane = [];
 
     % Les trois indices sont relatifs aux LIGNES du DF deja sauvegarde.
     % L'ordre d'origine est conserve pour toute la duree du Viewer.
@@ -111,6 +113,10 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     else
         auto_confirm_after_processing = ...
             logical(auto_confirm_after_processing(1));
+    end
+
+    if nargin < 51
+        isort_motion_saved = [];
     end
 
     % The tuner always works with full-length signals and returns full
@@ -936,6 +942,8 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     if viewer_mode
         initialize_peak_raster_sort(fig,valid_cells_tmp, ...
             isort1_saved,isort2_saved,Sm_saved,true);
+        initialize_motion_energy_sort( ...
+            fig,valid_cells_tmp,isort_motion_saved,true);
     end
 
     %==============================================================
@@ -1179,14 +1187,14 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         'KeyReleaseFcn', @(src,evnt) goto_identifier_keyrelease( ...
             fig,src,evnt,'iscell'));
 
-    % Deux cases exclusives, comme pour le choix de population.
-    % Par defaut, utiliser le tri par similarite deja calcule (isort1).
+    % Trois tris exclusifs. Par defaut, conserver le tri de similarite
+    % calcule par raster_processing (isort1).
     uicontrol( ...
         'Parent',ctrl_panel, ...
         'Style','checkbox', ...
-        'String','Selon qualité', ...
+        'String','Qualité', ...
         'Units','normalized', ...
-        'Position',[0.05 0.913 0.42 0.032], ...
+        'Position',[0.05 0.913 0.27 0.032], ...
         'Value',0, ...
         'Tag','cb_navigation_quality', ...
         'Callback',@(src,~) select_navigation_sort(fig,src,'quality'));
@@ -1194,12 +1202,23 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     uicontrol( ...
         'Parent',ctrl_panel, ...
         'Style','checkbox', ...
-        'String','Selon similarité', ...
+        'String','Similarité', ...
         'Units','normalized', ...
-        'Position',[0.49 0.913 0.48 0.032], ...
-        'Value',1, ...
+        'Position',[0.34 0.913 0.29 0.032], ...
+        'Value',0, ...
         'Tag','cb_navigation_similarity', ...
         'Callback',@(src,~) select_navigation_sort(fig,src,'similarity'));
+
+    uicontrol( ...
+        'Parent',ctrl_panel, ...
+        'Style','checkbox', ...
+        'String','Motion', ...
+        'Units','normalized', ...
+        'Position',[0.66 0.913 0.29 0.032], ...
+        'Value',1, ...
+        'Tag','cb_navigation_motion', ...
+        'TooltipString','Tri décroissant selon corrélation Pearson DF/F - motion energy', ...
+        'Callback',@(src,~) select_navigation_sort(fig,src,'motion'));
 
     if nCells > 1
 
@@ -2227,7 +2246,9 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     if ~viewer_mode
         apply_auto_cutoff(fig);
         initial_kept = get_navigation_kept_mask(fig,nCells,false);
-        initialize_peak_raster_sort(fig,find(initial_kept),[],[],[],false);
+        initial_ids = find(initial_kept);
+        initialize_peak_raster_sort(fig,initial_ids,[],[],[],false);
+        initialize_motion_energy_sort(fig,initial_ids,[],false);
     end
 
     refresh_selection_order(fig);
@@ -2393,6 +2414,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         isort1_plane = out.isort1_plane;
         isort2_plane = out.isort2_plane;
         Sm_plane = out.Sm_plane;
+        isort_motion_plane = out.isort_motion_plane;
 
         % Les paramètres modifiés dans l'interface doivent eux aussi
         % être renvoyés à run_gcamp_peak_detection.
@@ -2705,7 +2727,7 @@ end
 
 function select_navigation_sort(fig,src,mode)
     % Choix d'affichage exclusivement : ni retraitement, ni sauvegarde.
-    % L'une des deux cases doit toujours rester cochee.
+    % Une seule des trois cases reste cochee.
     if isempty(fig) || ~ishghandle(fig)
         return;
     end
@@ -2715,20 +2737,21 @@ function select_navigation_sort(fig,src,mode)
         return;
     end
 
-    if strcmp(mode,'quality')
-        other_tag = 'cb_navigation_similarity';
-    else
-        other_tag = 'cb_navigation_quality';
-    end
-    other = findobj(fig,'Tag',other_tag);
-    if ~isempty(other) && isgraphics(other)
-        set(other,'Value',0);
+    tags = { ...
+        'cb_navigation_quality', ...
+        'cb_navigation_similarity', ...
+        'cb_navigation_motion'};
+    for kk = 1:numel(tags)
+        h = findobj(fig,'Tag',tags{kk});
+        if ~isempty(h) && isgraphics(h) && ~isequal(h,src)
+            set(h,'Value',0);
+        end
     end
 
     setappdata(fig,'navigation_sort_mode',mode);
 
     % Garder la meme cellule lorsque son nouveau rang existe encore.
-    % Utiliser les indices isort1 en cache : pas de raster_processing.
+    % Similarite et motion utilisent uniquement les permutations en cache.
     refresh_selection_order(fig);
     refresh_peak_raster(fig);
 end
@@ -4048,6 +4071,7 @@ function validate_selection_filter(fig)
         if ~getappdata(fig,'peak_sort_initialized') || df_changed || ...
                 ~isempty(added) || numel(removed)>1
             initialize_peak_raster_sort(fig,accepted,[],[],[],false);
+            initialize_motion_energy_sort(fig,accepted,[],false);
         end
     end
     refresh_peak_raster(fig);
@@ -4133,22 +4157,27 @@ function ids = sort_cell_ids_for_display(fig,ids)
     end
 
     mode = getappdata(fig,'navigation_sort_mode');
-    if strcmp(mode,'quality')
-        quality = getappdata(fig,'score_quality');
-        scores = -inf(numel(ids),1);
-        valid = ids>=1 & ids<=numel(quality);
-        scores(valid) = double(quality(ids(valid)));
-        scores(~isfinite(scores)) = -inf;
+    switch mode
+        case 'quality'
+            quality = getappdata(fig,'score_quality');
+            scores = -inf(numel(ids),1);
+            valid = ids>=1 & ids<=numel(quality);
+            scores(valid) = double(quality(ids(valid)));
+            scores(~isfinite(scores)) = -inf;
 
-        % Qualite affichee de la PIRE vers la MEILLEURE :
-        % les scores les plus faibles sont en haut du raster et au debut
-        % de la navigation. En cas d'egalite, ID croissant.
-        [~,permutation] = sortrows([scores double(ids)],[1 2]);
-        ids = ids(permutation);
-    else
-        % Viewer : isort1 sauvegarde. Detection : isort1 du cutoff.
-        % Les cellules recemment rejetees sont filtrees sans nouveau tri.
-        ids = sorted_original_peak_ids(fig,ids);
+            % Qualite affichee de la PIRE vers la MEILLEURE.
+            [~,permutation] = sortrows([scores double(ids)],[1 2]);
+            ids = ids(permutation);
+
+        case 'motion'
+            % Corrélation Pearson signée, décroissante : les cellules les
+            % plus positivement couplées à la motion energy sont en premier.
+            ids = sorted_original_motion_ids(fig,ids);
+
+        otherwise
+            % Viewer : isort1 sauvegarde. Detection : isort1 du cutoff.
+            % Les cellules recemment rejetees sont filtrees sans nouveau tri.
+            ids = sorted_original_peak_ids(fig,ids);
     end
 end
 
@@ -5312,6 +5341,9 @@ function finalize_and_close( ...
     % Confirmer : retrier le DF final, sans retri pendant les exclusions.
     [isort1_selected,isort2_selected,Sm_selected] = ...
         get_confirmed_peak_sort(fig,valid_cells,DF_sg_selected(valid_cells,:));
+    isort_motion_selected = ...
+        get_confirmed_motion_sort( ...
+            fig,valid_cells,DF_sg_selected(valid_cells,:));
 
     %==========================================================
     % Mise à jour du tableau Excel en mode Viewer
@@ -5365,6 +5397,7 @@ function finalize_and_close( ...
                 'isort1_plane', isort1_selected, ...
                 'isort2_plane', isort2_selected, ...
                 'Sm_plane', Sm_selected, ...
+                'isort_motion_plane', isort_motion_selected, ...
                 'summary', summary));
 
 
@@ -5405,6 +5438,8 @@ function finalize_and_close( ...
     % Confirmer : retrier le DF final avec les cellules acceptees.
     [isort1_selected,isort2_selected,Sm_selected] = ...
         get_confirmed_peak_sort(fig,valid_cells,DF(valid_cells,:));
+    isort_motion_selected = ...
+        get_confirmed_motion_sort(fig,valid_cells,DF(valid_cells,:));
 
     %==============================================================
     % Table sélection
@@ -5498,6 +5533,7 @@ function finalize_and_close( ...
             'isort1_plane', isort1_selected, ...
             'isort2_plane', isort2_selected, ...
             'Sm_plane', Sm_selected, ...
+            'isort_motion_plane', isort_motion_selected, ...
             'summary', summary));
 
 
@@ -6658,6 +6694,167 @@ function [isort1,isort2,Sm] = get_confirmed_peak_sort(fig,valid_cells,DF_final)
     end
 end
 
+function initialize_motion_energy_sort(fig,source_ids,isort_motion,viewer_mode)
+    % Tri des cellules selon leur correlation Pearson signee avec la motion
+    % energy. source_ids suit exactement le referentiel des lignes du DF
+    % selectionne, comme pour isort1.
+    source_ids = source_ids(:);
+    n = numel(source_ids);
+
+    saved_sort_valid = is_valid_peak_permutation(isort_motion,n);
+    should_recompute = n > 0 && (~viewer_mode || ~saved_sort_valid);
+
+    if should_recompute
+        DF = getappdata(fig,'DF_sg');
+        if isempty(DF) || max(source_ids,[],'omitnan') > size(DF,1)
+            isort_motion = (1:n)';
+            corr_values = nan(n,1);
+        else
+            [isort_motion,corr_values] = ...
+                compute_motion_energy_sort(fig,double(DF(source_ids,:)));
+        end
+        if viewer_mode && ~saved_sort_valid
+            fprintf(['Viewer : tri motion sauvegarde absent ou invalide -> ' ...
+                'recalcul en memoire depuis DF et motion energy.\n']);
+        end
+    else
+        isort_motion = isort_motion(:);
+        corr_values = nan(n,1);
+    end
+
+    if n == 0
+        isort_motion = zeros(0,1);
+        corr_values = zeros(0,1);
+    elseif ~is_valid_peak_permutation(isort_motion,n)
+        isort_motion = (1:n)';
+    end
+
+    setappdata(fig,'motion_sort_source_ids',source_ids);
+    setappdata(fig,'motion_sort_isort',isort_motion);
+    setappdata(fig,'motion_sort_corr_values',corr_values);
+    setappdata(fig,'motion_sort_order_ids',source_ids(isort_motion));
+end
+
+function ids = sorted_original_motion_ids(fig,ids)
+    % Filtre l'ordre motion deja calcule sans recalculer la correlation.
+    % Une cellule nouvellement reintegree mais absente du cache est ajoutee
+    % en fin de liste jusqu'a la confirmation finale.
+    ids = ids(:);
+    order = [];
+    if isappdata(fig,'motion_sort_order_ids')
+        order = getappdata(fig,'motion_sort_order_ids');
+    end
+    if isempty(order)
+        ids = ids(:);
+        return;
+    end
+    order = order(:);
+    ids = [order(ismember(order,ids)); ids(~ismember(ids,order))];
+end
+
+function isort_motion = get_confirmed_motion_sort(fig,valid_cells,DF_final)
+    % Recalcule le tri motion uniquement a la confirmation, sur la meme
+    % population finale que celle utilisee pour le tri raster isort1.
+    valid_cells = valid_cells(:);
+    n = numel(valid_cells);
+    if size(DF_final,1) ~= n
+        error('peak_detection_tuner:motionSortRowMismatch', ...
+            'DF final : %d lignes pour %d cellules acceptees.', ...
+            size(DF_final,1),n);
+    end
+    if n == 0
+        isort_motion = zeros(0,1);
+        return;
+    end
+    [isort_motion,~] = compute_motion_energy_sort(fig,double(DF_final));
+    if ~is_valid_peak_permutation(isort_motion,n)
+        warning('peak_detection_tuner:invalidMotionSort', ...
+            'Tri motion invalide : ordre des cellules conserve.');
+        isort_motion = (1:n)';
+    end
+end
+
+function [isort_motion,corr_values] = compute_motion_energy_sort(fig,DF_rows)
+    % Corrélation Pearson entre chaque trace DF/F du plan et motion_energy.
+    % motion_energy est indexee en frames GLOBALES ; DF_rows est indexe en
+    % frames du PLAN. On sous-echantillonne donc motion_energy exactement aux
+    % frames globales correspondant a ce plan :
+    % globalFrame(j) = plane + (j-1)*nPlanes.
+    nCellsLocal = size(DF_rows,1);
+    nFramesPlane = size(DF_rows,2);
+    corr_values = nan(nCellsLocal,1);
+    isort_motion = (1:nCellsLocal)';
+    if nCellsLocal == 0 || nFramesPlane == 0
+        return;
+    end
+
+    motion_energy = getappdata(fig,'motion_energy');
+    fs_plane = getappdata(fig,'fs_plane');
+    fs_motion = getappdata(fig,'fs_motion');
+    plane = getappdata(fig,'plane');
+    if isempty(motion_energy) || ~isvector(motion_energy) || ...
+            ~isscalar(fs_plane) || ~isfinite(fs_plane) || fs_plane <= 0 || ...
+            ~isscalar(fs_motion) || ~isfinite(fs_motion) || fs_motion <= 0 || ...
+            ~isscalar(plane) || ~isfinite(plane)
+        return;
+    end
+
+    nPlanes = max(1,round(double(fs_motion)/double(fs_plane)));
+    plane = round(double(plane));
+    global_frames = plane + (0:nFramesPlane-1)*nPlanes;
+    motion_energy = double(motion_energy(:));
+
+    valid_time = global_frames >= 1 & ...
+        global_frames <= numel(motion_energy);
+
+    % Exclure aussi les bad frames du plan du calcul de correlation.
+    bad_segs = [];
+    if isappdata(fig,'bad_segs')
+        bad_segs = getappdata(fig,'bad_segs');
+    end
+    if ~isempty(bad_segs) && size(bad_segs,2) >= 2
+        for kk = 1:size(bad_segs,1)
+            a = max(1,round(double(bad_segs(kk,1))));
+            b = min(nFramesPlane,round(double(bad_segs(kk,2))));
+            if isfinite(a) && isfinite(b) && b >= a
+                valid_time(a:b) = false;
+            end
+        end
+    end
+
+    plane_idx = find(valid_time);
+    if numel(plane_idx) < 3
+        return;
+    end
+    global_idx = global_frames(plane_idx);
+    motion_plane = motion_energy(global_idx);
+    motion_plane = motion_plane(:);
+
+    for cid = 1:nCellsLocal
+        calcium = double(DF_rows(cid,plane_idx)).';
+        ok = isfinite(calcium) & isfinite(motion_plane);
+        if sum(ok) < 3
+            continue;
+        end
+        x = calcium(ok);
+        y = motion_plane(ok);
+        x = x - mean(x);
+        y = y - mean(y);
+        denom = sqrt(sum(x.^2) * sum(y.^2));
+        if isfinite(denom) && denom > 0
+            corr_values(cid) = sum(x.*y) / denom;
+        end
+    end
+
+    % Tri decroissant selon r signe : +1 en premier, -1 en dernier.
+    % Les correlations non calculables sont placees a la fin.
+    sort_score = corr_values;
+    sort_score(~isfinite(sort_score)) = -Inf;
+    [~,isort_motion] = sortrows( ...
+        [-sort_score(:) (1:nCellsLocal)'],[1 2]);
+    isort_motion = isort_motion(:);
+end
+
 %% ===================== RASTER DES PICS VIEWER =====================
 
 function refresh_peak_raster(fig,view_before)
@@ -7539,8 +7736,17 @@ function update_peak_raster_title(fig)
     else
         raster_name = 'Raster';
     end
-    caption = sprintf('%s trie des pics | plan %d | %d cellules affichees', ...
-        raster_name,plane-1,nKept);
+    sort_mode = getappdata(fig,'navigation_sort_mode');
+    switch sort_mode
+        case 'quality'
+            sort_label = 'qualite';
+        case 'motion'
+            sort_label = 'motion';
+        otherwise
+            sort_label = 'similarite';
+    end
+    caption = sprintf('%s trie des pics (%s) | plan %d | %d cellules affichees', ...
+        raster_name,sort_label,plane-1,nKept);
     if getappdata(fig,'viewer_mode') && ...
             getappdata(fig,'detection_params_modified')
         caption = [caption ' | pics sauvegardes (recalcul complet a confirmer)'];
