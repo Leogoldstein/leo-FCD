@@ -117,7 +117,8 @@ if ~selected_groups_reloaded
     %detection_mode = 'load_only';
     %detection_mode = 'interactive';
     detection_mode = 'viewer';
-    %detection_mode = 'clear';
+    %detection_mode 
+    % = 'clear';
     [selected_groups, recap_all] = ...
         DF_peak_detection( ...
             selected_groups, ...

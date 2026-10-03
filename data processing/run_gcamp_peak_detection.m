@@ -1458,6 +1458,14 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
             end
             data.recording_keep_group{m}{p} = recording_keep_saved;
             % ==================================================
+            % Contexte pour le calcul des métriques depuis le tuner
+            % ==================================================
+            metrics_context = ...
+                build_tuner_metrics_context( ...
+                    sampling_rate_plane_m, ...
+                    include_electroporated, ...
+                    nPlanes);
+            % ==================================================
             % Peak tuner
             % ==================================================
             [ ...
@@ -1533,7 +1541,8 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     stim_frames_m, ...
                     recap_comment_m, ...
                     clear_outputs_requested, ...
-                    isort_motion_saved);
+                    isort_motion_saved, ...
+                    metrics_context);
             % ==================================================
             % selected_signal = display / viewer information only
             %
@@ -1934,6 +1943,18 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
         end
     end
 end
+function context = build_tuner_metrics_context( ...
+        sampling_rate, ...
+        include_electroporated, ...
+        nPlanes)
+    context = struct();
+    context.sampling_rate = double(sampling_rate);
+    context.include_electroporated_cells = ...
+        char(string(include_electroporated));
+    context.nPlanes = max(1,round(double(nPlanes)));
+    context.burst_options = struct();
+end
+
 %% =========================================================
 % ==================== UTILITAIRES ========================
 % =========================================================

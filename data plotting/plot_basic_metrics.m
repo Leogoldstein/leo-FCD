@@ -4,9 +4,18 @@ function figs = plot_basic_metrics( ...
         output_folders_type, ...
         output_folders_line, ...
         output_folders_animal, ...
-        legend_table, ...
-        pooled_level)
+        legend_table)
 %PLOT_BASIC_METRICS Figures de metriques GCaMP par type et lignee.
+%
+% Mesures disponibles dans results_analysis :
+%   - Activity frequency
+%   - Maximum pairwise Pearson correlation
+%   - Coupling to population mean (max |r|, +/- 0.5 s)
+%   - Cells with >= 1 burst
+%   - Mean bursts per cell
+%   - SCE participation frequency per cell
+%   - Motion modulation index
+%   - Fraction of locomotion-modulated neurons (MMI > 0)
 %
 % IMPORTANT :
 % - Les cellules electroporees / blue sont ignorees dans cette fonction.
@@ -19,9 +28,6 @@ function figs = plot_basic_metrics( ...
 %   output_folders_line{t}{l}          -> dossier racine de la lignee
 %   output_folders_animal              -> conserve pour compatibilite, non utilise
 %   legend_table                       -> table issue de plot_selected_groups_overview
-%   pooled_level                       -> largeur du pooling en jours pour le
-%                                         panneau gauche (0/[] = aucun pooling).
-%                                         Ex.: 5 ou '5' -> P7-P11, P12-P16, ...
 %
 % SORTIE :
 %   figs.(type).type.(metric)
@@ -30,8 +36,9 @@ function figs = plot_basic_metrics( ...
 % Organisation des figures :
 %   - ordre lignee : une figure par metrique, mediane globale + individuelles
 %   - ordre type   : une figure par metrique, mediane globale + individuelles
-%   - pooled_level ne modifie QUE le panneau gauche des figures type/lignee.
-%     Le panneau droit conserve les ages reels de chaque animal.
+%   - Le panneau gauche montre un violin plot pour chaque age reel.
+%   - Le panneau droit montre les trajectoires individuelles et une
+%     moyenne glissante populationnelle centree sur 15 jours.
 % Aucune figure de distribution / violons n'est creee ici.
 %
 % Pour l'ordre lignee, les medianes individuelles sont colorees par animal,
@@ -45,7 +52,7 @@ function figs = plot_basic_metrics( ...
         return;
     end
     if nargin < 2
-        include_electroporated = false; %#ok\<NASGU>
+        include_electroporated = false; %#ok<NASGU>
     end
     if nargin < 4 || isempty(output_folders_line)
         error('output_folders_line must be provided.');
@@ -59,10 +66,6 @@ function figs = plot_basic_metrics( ...
     if nargin < 6 || isempty(legend_table)
         legend_table = initialize_empty_legend_table();
     end
-    if nargin < 7 || isempty(pooled_level)
-        pooled_level = 0;
-    end
-    pooled_level = normalize_pooled_level(pooled_level);
     if ~isstruct(selected_groups)
         error('selected_groups must be a structure.');
     end
@@ -128,7 +131,7 @@ function figs = plot_basic_metrics( ...
                     try
                         figHandle = make_metric_figure( ...
                             type_records, type_ages, def, 'type', ...
-                            current_type, '', '', legend_table, pooled_level);
+                            current_type, '', '', legend_table);
                         if ~isempty(figHandle)
                             save_figure_png(figHandle, type_folder, filename);
                             if isgraphics(figHandle)
@@ -191,7 +194,7 @@ function figs = plot_basic_metrics( ...
                 try
                     figHandle = make_metric_figure( ...
                         line_records, line_ages, def, 'line', ...
-                        current_type, current_line, '', legend_table, pooled_level);
+                        current_type, current_line, '', legend_table);
                     if ~isempty(figHandle)
                         save_figure_png(figHandle, line_folder, filename);
                         if isgraphics(figHandle)
@@ -222,7 +225,7 @@ function figs = plot_basic_metrics( ...
             figHandle = [];
             try
                 figHandle = make_multi_type_metric_figure( ...
-                    combined_type_data,def,legend_table,pooled_level);
+                    combined_type_data,def,legend_table);
                 if ~isempty(figHandle)
                     save_figure_png(figHandle,combined_folder,filename);
                 end
@@ -238,15 +241,11 @@ end
 %==========================================================================
 % FIGURE MULTI-TYPES : chaque type reprend ses deux panneaux, puis overlap.
 %==========================================================================
-function figHandle = make_multi_type_metric_figure(type_data,def,legend_table,pooled_level)
+function figHandle = make_multi_type_metric_figure(type_data,def,legend_table)
     figHandle = [];
     if nargin < 1 || numel(type_data) < 2 || isempty(def)
         return;
     end
-    if nargin < 4 || isempty(pooled_level)
-        pooled_level = 0;
-    end
-    pooled_level = normalize_pooled_level(pooled_level);
     nTypes = numel(type_data);
     all_ages = [];
     for i = 1:nTypes
@@ -272,43 +271,32 @@ function figHandle = make_multi_type_metric_figure(type_data,def,legend_table,po
         ages = type_data(i).Ages;
         ax_left = nexttile(tl,(i-1)*2+1);
         hold(ax_left,'on');
-        if pooled_level > 0
-            [left_ages,left_labels,medians,stds] = ...
-                collect_metric_by_pooled_age(records,ages,def.Field,pooled_level);
-        else
-            [~,~,medians,stds] = collect_metric_by_age(records,ages,def.Field);
-            left_ages = ages(:);
-            left_labels = cellstr(compose('P%g',left_ages));
-        end
-        if any(isfinite(medians))
-            plot_median_with_std_band(ax_left,left_ages,medians,stds,[0 0 0]);
+        [by_age,~,~,~] = collect_metric_by_age(records,ages,def.Field);
+        if has_any_metric_values(by_age)
+            violin_colors = get_violin_colors_by_age(records,ages,legend_table,current_type,'');
+            plot_violin_by_age(ax_left,ages,by_age,violin_colors);
         else
             text(ax_left,0.5,0.5,'No data','Units','normalized', ...
                 'HorizontalAlignment','center','VerticalAlignment','middle');
         end
-        if pooled_level > 0
-            format_custom_age_axis(ax_left,left_ages,left_labels);
-            title(ax_left,sprintf('%s | mediane globale par fenetre de %g jours +/- ecart-type', ...
-                current_type,pooled_level),'Interpreter','none','FontWeight','bold');
-        else
-            format_age_axis(ax_left,left_ages);
-            title(ax_left,sprintf('%s | mediane globale par age +/- ecart-type',current_type), ...
-                'Interpreter','none','FontWeight','bold');
-        end
+        format_custom_age_axis(ax_left,ages(:),cellstr(compose('P%g',ages(:))));
+        title(ax_left,sprintf('%s | distribution de toutes les valeurs par age',current_type), ...
+            'Interpreter','none','FontWeight','bold');
         ylabel(ax_left,def.Unit,'Interpreter','none','FontWeight','bold');
         xlabel(ax_left,'Age');
-        grid(ax_left,'on');
+        grid(ax_left,'off');
         ax_right = nexttile(tl,(i-1)*2+2);
         hold(ax_right,'on');
         animal_stats = collect_individual_animal_stats(records,ages,def.Field, ...
             current_type,'',legend_table,'type');
         plot_individual_animal_medians(ax_right,animal_stats,ages,'type');
+        plot_population_moving_average(ax_right,animal_stats,15);
         format_age_axis(ax_right,ages);
         ylabel(ax_right,def.Unit,'Interpreter','none','FontWeight','bold');
         xlabel(ax_right,'Age');
-        title(ax_right,sprintf('%s | medianes par animal',current_type), ...
+        title(ax_right,sprintf('%s | trajectoires individuelles + moyenne glissante 15 jours',current_type), ...
             'Interpreter','none','FontWeight','bold');
-        grid(ax_right,'on');
+        grid(ax_right,'off');
     end
     ax_overlap = nexttile(tl,[1 2]);
     hold(ax_overlap,'on');
@@ -333,7 +321,7 @@ function figHandle = make_multi_type_metric_figure(type_data,def,legend_table,po
     ylabel(ax_overlap,def.Unit,'Interpreter','none','FontWeight','bold');
     xlabel(ax_overlap,'Age');
     title(ax_overlap,'Overlap des medianes globales par type','FontWeight','bold');
-    grid(ax_overlap,'on');
+    grid(ax_overlap,'off');
     if ~isempty(handles)
         legend(ax_overlap,handles,labels,'Location','eastoutside','Interpreter','none');
     else
@@ -419,23 +407,13 @@ end
 % FIGURE UNE METRIQUE
 %==========================================================================
 function figHandle = make_metric_figure(records, ages, def, order_mode, ...
-        current_type, current_line, current_animal, legend_table, pooled_level)
+        current_type, current_line, current_animal, legend_table)
     if isempty(records) || isempty(ages)
         figHandle = [];
         return;
     end
-    % Le panneau droit reste toujours sur les ages reels.
-    % Le panneau gauche peut regrouper plusieurs jours.
-    if pooled_level > 0
-        [left_ages, left_labels, medians, stds] = ...
-            collect_metric_by_pooled_age(records, ages, def.Field, pooled_level);
-    else
-        [~, ~, medians, stds] = ...
-            collect_metric_by_age(records, ages, def.Field);
-        left_ages = ages(:);
-        left_labels = cellstr(compose('P%g', left_ages));
-    end
-    if ~any(isfinite(medians))
+    [by_age,~,~,~] = collect_metric_by_age(records,ages,def.Field);
+    if ~has_any_metric_values(by_age)
         figHandle = [];
         return;
     end
@@ -453,43 +431,38 @@ function figHandle = make_metric_figure(records, ages, def, order_mode, ...
     title(tl, build_metric_figure_title(current_type, current_line, current_animal, def.Name, order_mode), ...
         'Interpreter','none', 'FontWeight','bold', 'FontSize',16);
     %--------------------------------------------------------------%
-    % 1) MEDIANE GLOBALE + BANDEAU ECART-TYPE
+    % 1) VIOLINS : TOUS LES AGES REELS, TOUTES LES VALEURS/CELLULES
     %--------------------------------------------------------------%
     ax1 = nexttile(tl,1);
     hold(ax1,'on');
-    plot_median_with_std_band(ax1, left_ages, medians, stds, [0 0 0]);
-    if pooled_level > 0
-        format_custom_age_axis(ax1, left_ages, left_labels);
-        title(ax1, sprintf( ...
-            'Mediane globale par fenetre de %g jours +/- ecart-type', ...
-            pooled_level), ...
-            'FontWeight','bold');
-    else
-        format_age_axis(ax1, left_ages);
-        title(ax1, 'Mediane globale par age +/- ecart-type', ...
-            'FontWeight','bold');
-    end
-    ylabel(ax1, def.Unit, 'Interpreter','none', 'FontWeight','bold');
-    xlabel(ax1, 'Age');
-    grid(ax1,'on');
+    violin_colors = get_violin_colors_by_age(records,ages,legend_table,current_type,current_line);
+    plot_violin_by_age(ax1,ages,by_age,violin_colors);
+    format_custom_age_axis(ax1,ages(:),cellstr(compose('P%g',ages(:))));
+    title(ax1,'Distribution de toutes les valeurs par age','FontWeight','bold');
+    ylabel(ax1,def.Unit,'Interpreter','none','FontWeight','bold');
+    xlabel(ax1,'Age');
+    grid(ax1,'off');
     %--------------------------------------------------------------%
-    % 2) MEDIANES INDIVIDUELLES : TYPE ET LIGNEE UNIQUEMENT
+    % 2) TRAJECTOIRES INDIVIDUELLES + MOYENNE GLISSANTE 15 JOURS
     %--------------------------------------------------------------%
     if nCols == 2
         ax2 = nexttile(tl,2);
         hold(ax2,'on');
-        animal_stats = collect_individual_animal_stats(records, ages, def.Field, ...
-            current_type, current_line, legend_table, order_mode);
-        plot_individual_animal_medians(ax2, animal_stats, ages, order_mode);
-        format_age_axis(ax2, ages);
-        ylabel(ax2, def.Unit, 'Interpreter','none', 'FontWeight','bold');
-        xlabel(ax2, 'Age');
+        animal_stats = collect_individual_animal_stats(records,ages,def.Field, ...
+            current_type,current_line,legend_table,order_mode);
+        plot_individual_animal_medians(ax2,animal_stats,ages,order_mode);
+        plot_population_moving_average(ax2,animal_stats,15);
+        format_age_axis(ax2,ages);
+        ylabel(ax2,def.Unit,'Interpreter','none','FontWeight','bold');
+        xlabel(ax2,'Age');
         if strcmpi(order_mode,'line')
-            title(ax2, 'Medianes par animal +/- ecart-type', 'FontWeight','bold');
+            title(ax2,'Trajectoires par animal +/- ecart-type + moyenne glissante 15 jours', ...
+                'FontWeight','bold');
         else
-            title(ax2, 'Medianes par animal (lignee dans la legende)', 'FontWeight','bold');
+            title(ax2,'Trajectoires par animal + moyenne glissante 15 jours', ...
+                'FontWeight','bold');
         end
-        grid(ax2,'on');
+        grid(ax2,'off');
     end
 end
 function title_str = build_metric_figure_title(current_type, current_line, current_animal, metric_name, order_mode)
@@ -521,8 +494,9 @@ function records = collect_basic_metric_records(animals)
         'Coupling', [], ...
         'BurstCellProportion', [], ...
         'MeanBurstsPerCell', [], ...
-        'SCEFrequency', [], ...
-        'SCEParticipation', []);
+        'SCEParticipationFrequency', [], ...
+        'MotionModulationIndex', [], ...
+        'MotionModulatedFraction', []);
     records = repmat(template,0,1);
     for k = 1:numel(animals)
         animal_struct = animals(k);
@@ -569,16 +543,18 @@ function records = collect_basic_metric_records(animals)
             rec.Correlation = get_nested_record_value(current_results, ...
                 {'gcamp_plane','correlations','max_corr_gcamp_gcamp_by_plane'}, m, nRec);
             rec.Coupling = get_nested_record_value(current_results, ...
-                {'gcamp_plane','coupling','coupling_gcamp_gcamp_by_plane'}, m, nRec);
+                {'gcamp_plane','correlations','coupling_gcamp_gcamp_by_plane'}, m, nRec);
             rec.BurstCellProportion = get_nested_record_value(current_results, ...
                 {'gcamp_plane','activity','BurstCellProportion'}, m, nRec);
             rec.MeanBurstsPerCell = get_nested_record_value(current_results, ...
                 {'gcamp_plane','activity','MeanBurstsPerCell'}, m, nRec);
-            rec.SCEFrequency = get_nested_record_value(current_results, ...
-                {'gcamp_plane','SCEs','Frequency'}, m, nRec);
-            rec.SCEParticipation = get_nested_record_value(current_results, ...
-                {'gcamp_plane','SCEs','CellParticipation_percent'}, m, nRec);
-            records(end+1,1) = rec; %#ok\<AGROW>
+            rec.SCEParticipationFrequency = get_nested_record_value(current_results, ...
+                {'gcamp_plane','SCEs','FrequencyPerCell'}, m, nRec);
+            rec.MotionModulationIndex = get_nested_record_value(current_results, ...
+                {'gcamp_plane','activity','MotionModulationIndex'}, m, nRec);
+            rec.MotionModulatedFraction = get_nested_record_value(current_results, ...
+                {'gcamp_plane','activity','MotionModulatedFraction'}, m, nRec);
+            records(end+1,1) = rec; %#ok<AGROW>
         end
     end
 end
@@ -586,19 +562,31 @@ end
 % DEFINITIONS DES METRIQUES GCaMP
 %==========================================================================
 function defs = gcamp_metric_definitions()
-    defs = struct( ...
-        'Field', { ...
-            'Frequency', 'Correlation', 'Coupling', ...
-            'BurstCellProportion', 'MeanBurstsPerCell', ...
-            'SCEFrequency', 'SCEParticipation'}, ...
-        'Name', { ...
-            'Activity frequency', 'Maximum Pearson correlation', 'Coupling (+/- 0.5 s)', ...
-            'Cells with >= 1 burst', 'Mean bursts per cell', ...
-            'SCE frequency', 'SCE participation'}, ...
-        'Unit', { ...
-            'events / min / cell', 'Pearson r', 'correlation', ...
-            'proportion', 'bursts / cell', ...
-            'SCE / min', '%'});
+   defs = struct( ...
+       'Field', { ...
+           'Frequency', 'Correlation', 'Coupling', ...
+           'BurstCellProportion', 'MeanBurstsPerCell', ...
+           'SCEParticipationFrequency', ...
+           'MotionModulationIndex', ...
+           'MotionModulatedFraction'}, ...
+       'Name', { ...
+           'Activity frequency', ...
+           'Maximum pairwise Pearson correlation', ...
+           'Coupling to population mean (max |r|, +/- 0.5 s)', ...
+           'Cells with >= 1 burst', ...
+           'Mean bursts per cell', ...
+           'SCE participation frequency', ...
+           'Motion modulation index', ...
+           'Fraction of locomotion-modulated neurons (MMI > 0)'}, ...
+       'Unit', { ...
+           'events / min / cell', ...
+           'Pearson r', ...
+           'max |Pearson r|', ...
+           'proportion', ...
+           'bursts / cell', ...
+           'SCE participations / min / cell', ...
+           '(f_active - f_inactive) / (f_active + f_inactive)', ...
+           'fraction'});
 end
 %==========================================================================
 % PAR AGE
@@ -619,8 +607,8 @@ function [by_age, animals_by_age, medians, stds] = collect_metric_by_age(records
             if isempty(v)
                 continue;
             end
-            values = [values; v(:)]; %#ok\<AGROW>
-            animal_list(end+1,1) = string(age_records(r).Animal); %#ok\<AGROW>
+            values = [values; v(:)]; %#ok<AGROW>
+            animal_list(end+1,1) = string(age_records(r).Animal); %#ok<AGROW>
         end
         values = values(isfinite(values));
         by_age{a} = values;
@@ -634,95 +622,6 @@ function [by_age, animals_by_age, medians, stds] = collect_metric_by_age(records
             end
         end
     end
-end
-%==========================================================================
-% POOLING DE LA MEDIANE GLOBALE PAR FENETRES D'AGE
-%==========================================================================
-function [pool_x, pool_labels, medians, stds] = ...
-        collect_metric_by_pooled_age(records, ages, field_name, pooled_level)
-    pool_x = [];
-    pool_labels = {};
-    medians = [];
-    stds = [];
-    ages = unique(ages(isfinite(ages)), 'sorted');
-    if isempty(ages)
-        return;
-    end
-    pooled_level = normalize_pooled_level(pooled_level);
-    if pooled_level <= 0
-        [~, ~, medians, stds] = ...
-            collect_metric_by_age(records, ages, field_name);
-        pool_x = ages(:);
-        pool_labels = cellstr(compose('P%g', pool_x));
-        return;
-    end
-    first_age = min(ages);
-    last_age = max(ages);
-    % Les fenetres sont ancrees sur le plus jeune age effectivement present.
-    % Exemple si min(age)=7 et pooled_level=5 :
-    %   P7-P11, P12-P16, P17-P21, ...
-    pool_starts = first_age:pooled_level:last_age;
-    nPools = numel(pool_starts);
-    pool_x = nan(nPools,1);
-    pool_labels = cell(nPools,1);
-    medians = nan(nPools,1);
-    stds = nan(nPools,1);
-    for b = 1:nPools
-        lo = pool_starts(b);
-        hi = lo + pooled_level - 1;
-        pool_x(b) = lo + (pooled_level - 1)/2;
-        if pooled_level == 1
-            pool_labels{b} = sprintf('P%g', lo);
-        else
-            pool_labels{b} = sprintf('P%g-P%g', lo, hi);
-        end
-        in_pool = [records.AgeValue] >= lo & ...
-                  [records.AgeValue] < lo + pooled_level;
-        pool_records = records(in_pool);
-        values = [];
-        for r = 1:numel(pool_records)
-            v = flatten_metric_values(pool_records(r).(field_name));
-            if ~isempty(v)
-                values = [values; v(:)]; %#ok\<AGROW>
-            end
-        end
-        values = values(isfinite(values));
-        if isempty(values)
-            continue;
-        end
-        medians(b) = median(values, 'omitnan');
-        if numel(values) >= 2
-            stds(b) = std(values, 0, 'omitnan');
-        else
-            stds(b) = 0;
-        end
-    end
-end
-%==========================================================================
-% VALIDATION DU NIVEAU DE POOLING
-%==========================================================================
-function pooled_level = normalize_pooled_level(pooled_level)
-    if isempty(pooled_level)
-        pooled_level = 0;
-        return;
-    end
-    if isstring(pooled_level) || ischar(pooled_level)
-        if numel(string(pooled_level)) ~= 1
-            error('pooled_level doit etre un scalaire.');
-        end
-        pooled_level = str2double(string(pooled_level));
-    elseif isnumeric(pooled_level) || islogical(pooled_level)
-        pooled_level = double(pooled_level);
-    else
-        error('pooled_level doit etre numerique, char ou string.');
-    end
-    if ~isscalar(pooled_level) || ~isfinite(pooled_level) || pooled_level < 0
-        error('pooled_level doit etre un scalaire fini >= 0.');
-    end
-    if pooled_level > 0 && pooled_level ~= round(pooled_level)
-        error('pooled_level doit etre un nombre entier de jours.');
-    end
-    pooled_level = round(pooled_level);
 end
 %==========================================================================
 % STATS PAR ANIMAL ET PAR AGE
@@ -791,7 +690,7 @@ function animal_stats = collect_individual_animal_stats(records, ages, field_nam
                 if isempty(v)
                     continue;
                 end
-                vals = [vals; v(:)]; %#ok\<AGROW>
+                vals = [vals; v(:)]; %#ok<AGROW>
             end
             vals = vals(isfinite(vals));
             if ~isempty(vals)
@@ -809,6 +708,231 @@ end
 %==========================================================================
 % TRACES DES MEDIANES INDIVIDUELLES + SD
 %==========================================================================
+function tf = has_any_metric_values(by_age)
+    tf = false;
+    if isempty(by_age)
+        return;
+    end
+    for i = 1:numel(by_age)
+        v = by_age{i};
+        if isnumeric(v) || islogical(v)
+            v = double(v(:));
+            if any(isfinite(v))
+                tf = true;
+                return;
+            end
+        end
+    end
+end
+function colors = get_violin_colors_by_age(records,ages,legend_table,current_type,current_line)
+    ages = double(ages(:));
+    colors = nan(numel(ages),3);
+    for a = 1:numel(ages)
+        if ~isfinite(ages(a))
+            continue;
+        end
+        idx_age = find([records.AgeValue] == ages(a));
+        if isempty(idx_age)
+            continue;
+        end
+        seen = strings(0,1);
+        age_colors = zeros(0,3);
+        for r = idx_age(:).'
+            animal_name = char(string(records(r).Animal));
+            line_name = '';
+            if isfield(records(r),'Line') && ~isempty(records(r).Line)
+                line_name = char(string(records(r).Line));
+            elseif ~isempty(current_line)
+                line_name = char(string(current_line));
+            end
+            key = string(line_name) + " | " + string(animal_name);
+            if any(seen == key)
+                continue;
+            end
+            seen(end+1,1) = key; %#ok<AGROW>
+            [~,c] = get_legend_display_and_color(legend_table,current_type,line_name,animal_name);
+            if numel(c) == 3 && all(isfinite(c))
+                age_colors(end+1,:) = double(c(:).'); %#ok<AGROW>
+            end
+        end
+        if ~isempty(age_colors)
+            colors(a,:) = mean(age_colors,1,'omitnan');
+        end
+    end
+    missing = ~all(isfinite(colors),2);
+    colors(missing,:) = repmat([0.78 0.78 0.82],sum(missing),1);
+end
+function plot_violin_by_age(ax,ages,by_age,violin_colors)
+    ages = double(ages(:));
+    if isempty(ages) || isempty(by_age)
+        return;
+    end
+    finite_ages = unique(ages(isfinite(ages)),'sorted');
+    if numel(finite_ages) >= 2
+        age_step = min(diff(finite_ages));
+        half_width = max(0.12,0.34*age_step);
+    else
+        half_width = 0.34;
+    end
+    if nargin < 4 || isempty(violin_colors)
+        violin_colors = repmat([0.78 0.78 0.82],numel(ages),1);
+    end
+    n = min(numel(ages),numel(by_age));
+    for a = 1:n
+        x0 = ages(a);
+        if ~isfinite(x0)
+            continue;
+        end
+        values = by_age{a};
+        if isempty(values) || ~(isnumeric(values) || islogical(values))
+            continue;
+        end
+        values = double(values(:));
+        values = values(isfinite(values));
+        if isempty(values)
+            continue;
+        end
+        if size(violin_colors,1) >= a && size(violin_colors,2) == 3 && all(isfinite(violin_colors(a,:)))
+            violin_face = max(0,min(1,double(violin_colors(a,:))));
+        else
+            violin_face = [0.78 0.78 0.82];
+        end
+        violin_edge = max(0,min(1,0.72*violin_face));
+        med = median(values,'omitnan');
+        q1 = local_percentile(values,25);
+        q3 = local_percentile(values,75);
+        if numel(values) >= 2 && max(values) > min(values)
+            y_grid = linspace(min(values),max(values),160).';
+            bandwidth = local_kde_bandwidth(values);
+            density = gaussian_kde(values,y_grid,bandwidth);
+            max_density = max(density);
+            if isfinite(max_density) && max_density > 0
+                width = half_width*(density/max_density);
+                patch(ax,[x0-width; flipud(x0+width)], ...
+                    [y_grid; flipud(y_grid)],violin_face, ...
+                    'FaceAlpha',0.55,'EdgeColor',violin_edge, ...
+                    'LineWidth',0.7,'HandleVisibility','off');
+            end
+        else
+            plot(ax,[x0-half_width*0.35 x0+half_width*0.35],[med med],'-', ...
+                'Color',violin_edge,'LineWidth',1.2,'HandleVisibility','off');
+        end
+        if isfinite(q1) && isfinite(q3)
+            plot(ax,[x0 x0],[q1 q3],'k-','LineWidth',2.0,'HandleVisibility','off');
+        end
+        if isfinite(med)
+            plot(ax,[x0-half_width*0.38 x0+half_width*0.38],[med med], ...
+                'k-','LineWidth',2.4,'HandleVisibility','off');
+        end
+    end
+end
+function bandwidth = local_kde_bandwidth(values)
+    values = double(values(:));
+    values = values(isfinite(values));
+    n = numel(values);
+    if n <= 1
+        bandwidth = 1;
+        return;
+    end
+    sigma = std(values,0,'omitnan');
+    q1 = local_percentile(values,25);
+    q3 = local_percentile(values,75);
+    robust_sigma = (q3-q1)/1.349;
+    scale = min_positive([sigma robust_sigma]);
+    if ~isfinite(scale) || scale <= 0
+        scale = max(values)-min(values);
+    end
+    if ~isfinite(scale) || scale <= 0
+        scale = max(abs(values));
+    end
+    if ~isfinite(scale) || scale <= 0
+        scale = 1;
+    end
+    bandwidth = 0.9*scale*n^(-1/5);
+    bandwidth = max(bandwidth,eps(scale));
+end
+function density = gaussian_kde(values,y_grid,bandwidth)
+    values = double(values(:).');
+    y_grid = double(y_grid(:));
+    if isempty(values) || isempty(y_grid) || ~isfinite(bandwidth) || bandwidth <= 0
+        density = zeros(size(y_grid));
+        return;
+    end
+    z = (y_grid-values)/bandwidth;
+    density = mean(exp(-0.5*z.^2),2)/(sqrt(2*pi)*bandwidth);
+end
+function value = local_percentile(values,pct)
+    values = sort(double(values(:)));
+    values = values(isfinite(values));
+    if isempty(values)
+        value = NaN;
+        return;
+    end
+    if numel(values) == 1
+        value = values(1);
+        return;
+    end
+    pct = max(0,min(100,double(pct)));
+    pos = 1+(numel(values)-1)*(pct/100);
+    lo = floor(pos);
+    hi = ceil(pos);
+    if lo == hi
+        value = values(lo);
+    else
+        alpha = pos-lo;
+        value = values(lo)*(1-alpha)+values(hi)*alpha;
+    end
+end
+function value = min_positive(values)
+    values = double(values(:));
+    values = values(isfinite(values) & values>0);
+    if isempty(values)
+        value = NaN;
+    else
+        value = min(values);
+    end
+end
+function h = plot_population_moving_average(ax,animal_stats,window_days)
+    h = gobjects(0,1);
+    if nargin < 3 || isempty(window_days) || ~isfinite(window_days) || window_days <= 0
+        window_days = 15;
+    end
+    all_ages = [];
+    for i = 1:numel(animal_stats)
+        x = double(animal_stats(i).ages(:));
+        y = double(animal_stats(i).medians(:));
+        good = isfinite(x) & isfinite(y);
+        all_ages = [all_ages; x(good)]; %#ok<AGROW>
+    end
+    if isempty(all_ages)
+        return;
+    end
+    x_grid = (floor(min(all_ages)):ceil(max(all_ages))).';
+    half_window = window_days/2;
+    moving_mean = nan(size(x_grid));
+    for k = 1:numel(x_grid)
+        per_animal = nan(numel(animal_stats),1);
+        for i = 1:numel(animal_stats)
+            x = double(animal_stats(i).ages(:));
+            y = double(animal_stats(i).medians(:));
+            use = isfinite(x) & isfinite(y) & abs(x-x_grid(k)) <= half_window;
+            if any(use)
+                per_animal(i) = mean(y(use),'omitnan');
+            end
+        end
+        per_animal = per_animal(isfinite(per_animal));
+        if ~isempty(per_animal)
+            moving_mean(k) = mean(per_animal,'omitnan');
+        end
+    end
+    good = isfinite(x_grid) & isfinite(moving_mean);
+    if ~any(good)
+        return;
+    end
+    h = plot(ax,x_grid(good),moving_mean(good),'k-', ...
+        'LineWidth',1.5,'DisplayName','Moyenne glissante 15 jours', ...
+        'HandleVisibility','off');
+end
 function plot_individual_animal_medians(ax, animal_stats, ages, order_mode)
     if nargin < 4
         order_mode = 'line';
@@ -866,8 +990,8 @@ function plot_individual_animal_medians(ax, animal_stats, ages, order_mode)
             'LineWidth', 1.8, ...
             'MarkerSize', 6, ...
             'DisplayName', stats.legend_label);
-        handles(end+1,1) = h; %#ok\<AGROW>
-        labels{end+1,1} = stats.legend_label; %#ok\<AGROW>
+        handles(end+1,1) = h; %#ok<AGROW>
+        labels{end+1,1} = stats.legend_label; %#ok<AGROW>
     end
     if isempty(handles)
         text(ax,0.5,0.5,'No individual data', ...
@@ -1061,7 +1185,7 @@ function vals = flatten_metric_values(x)
         for i = 1:numel(x)
             current_vals = flatten_metric_values(x{i});
             if ~isempty(current_vals)
-                vals = [vals; current_vals(:)]; %#ok\<AGROW>
+                vals = [vals; current_vals(:)]; %#ok<AGROW>
             end
         end
         return;
@@ -1149,11 +1273,12 @@ function nRec = infer_nrec_from_current_results(results_analysis)
     candidate_paths = { ...
         {'gcamp_plane','activity','FrequencyPerCell'}, ...
         {'gcamp_plane','correlations','max_corr_gcamp_gcamp_by_plane'}, ...
-        {'gcamp_plane','coupling','coupling_gcamp_gcamp_by_plane'}, ...
+        {'gcamp_plane','correlations','coupling_gcamp_gcamp_by_plane'}, ...
         {'gcamp_plane','activity','BurstCellProportion'}, ...
         {'gcamp_plane','activity','MeanBurstsPerCell'}, ...
-        {'gcamp_plane','SCEs','Frequency'}, ...
-        {'gcamp_plane','SCEs','CellParticipation_percent'} ...
+        {'gcamp_plane','activity','MotionModulationIndex'}, ...
+        {'gcamp_plane','activity','MotionModulatedFraction'}, ...
+        {'gcamp_plane','SCEs','FrequencyPerCell'} ...
     };
     for i = 1:numel(candidate_paths)
         x = get_nested_field_or_empty(results_analysis, candidate_paths{i});
@@ -1237,7 +1362,7 @@ function age_value = parse_one_age(age_raw)
         return;
     end
     if isstring(age_raw) || ischar(age_raw)
-        tok = regexp(char(age_raw), '\d+(\\.\d+)?', 'match', 'once');
+        tok = regexp(char(age_raw), '\d+(\.\d+)?', 'match', 'once');
         if ~isempty(tok)
             age_value = str2double(tok);
         end
@@ -1307,7 +1432,7 @@ end
 %==========================================================================
 function safe_name = sanitize_filename_basic_metrics(input_name)
     safe_name = char(string(input_name));
-    safe_name = regexprep(safe_name, '[<>:"/\\\\|?*]', '_');
+    safe_name = regexprep(safe_name, '[<>:"/\\|?*]', '_');
     safe_name = strrep(safe_name, ' ', '_');
 end
 %==========================================================================
