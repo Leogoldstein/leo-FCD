@@ -1,4 +1,4 @@
-function [results_analysis, results_table] = compute_export_basic_metrics( ...
+function [results_analysis, results_table, data] = compute_export_basic_metrics( ...
     current_type, ...
     current_animal_group, ...
     current_ages, ...
@@ -6,32 +6,24 @@ function [results_analysis, results_table] = compute_export_basic_metrics( ...
     date_group_paths, ...
     data, ...
     metadata, ...
-    include_electroporated_cells, ...
-    burst_options)
+    include_electroporated_cells)
 %COMPUTE_EXPORT_BASIC_METRICS
 % Export des memes mesures que celles calculees dans peak_detection_tuner.
 %
-% Chaque mesure utilise directement sa fonction compute_tuner_* :
-%   - compute_tuner_frequency_metrics
-%   - compute_tuner_motion_modulation_metrics
-%   - compute_tuner_burst_metrics
-%   - compute_tuner_pairwise_correlations
-%   - compute_tuner_sce_metrics
+% Cache par famille de metriques dans results_analysis.mat :
+%   frequency    -> compute_tuner_frequency_metrics
+%   motion       -> compute_tuner_motion_modulation_metrics
+%   states       -> compute_tuner_state_metrics
+%   network      -> compute_tuner_pairwise_correlations
+%   sce          -> compute_tuner_sce_metrics
 %
-% Aucun chargement/sauvegarde intermediaire et aucun cache reseau/SCE.
-% Les anciennes mesures absentes du tuner (IEI et details SCE
-% Race/TRace/RasterRace/sce_distances) ne sont plus calculees ni exportees.
-% Les correlations incluent aussi le coupling cellule -> moyenne du reste
-% de la population avec un lag maximal de 0.5 s.
+% Chaque famille possede sa propre empreinte de fonction. Si une fonction
+% compute_tuner_* est modifiee depuis la derniere sauvegarde, seule la
+% famille correspondante est recalculee. Les autres restent chargees.
 %
-% Les SCEs sont calcules PAR PLAN, comme dans le tuner. La valeur conservee
-% est la frequence de participation aux SCEs de chaque neurone (SCE/min).
-
+% Les metriques utilisees sont egalement placees dans data.metrics{m}.
     if nargin < 8 || isempty(include_electroporated_cells)
         include_electroporated_cells = '1';
-    end
-    if nargin < 9 || isempty(burst_options)
-        burst_options = struct();
     end
     include_electroporated_cells = char(string(include_electroporated_cells));
     process_electroporated = strcmp(include_electroporated_cells,'1');
@@ -40,114 +32,148 @@ function [results_analysis, results_table] = compute_export_basic_metrics( ...
     nRec = numel(gcamp_root_folders);
     results_analysis = init_empty_results_analysis(nRec);
     results_table = init_results_table();
-
+    data = initialize_metrics_in_data(data,nRec);
+    family_defs = metric_cache_family_definitions();
     for m = 1:nRec
         date_name = get_date_name_from_path(date_group_paths,m);
         age_label = get_age_for_recording(current_ages,m);
         age_number = extract_age_number(age_label);
         session_id = current_animal_group + "_" + date_name + "_rec" + string(m);
         try
-            metadata_m = get_metadata_for_record(metadata,m);
-            if ~isfield(metadata_m,'gcamp_plane') || isempty(metadata_m.gcamp_plane)
-                error('GCaMP metadata missing for rec %d.',m);
+            recording_root = get_recording_root(gcamp_root_folders,m);
+            if isempty(recording_root)
+                error('gcamp_root_folders{%d} est vide ou invalide.',m);
             end
-            metadata_gcamp_m = metadata_m.gcamp_plane;
-            if ~isfield(metadata_gcamp_m,'SamplingRatePlane') || ...
-                    isempty(metadata_gcamp_m.SamplingRatePlane)
-                error('SamplingRatePlane missing in GCaMP metadata for rec %d.',m);
-            end
-            sampling_rate = parse_numeric_vector(metadata_gcamp_m.SamplingRatePlane);
-            if isempty(sampling_rate)
-                error('SamplingRatePlane invalid for rec %d.',m);
-            end
-            sampling_rate = sampling_rate(1);
-            if ~isfinite(sampling_rate) || sampling_rate <= 0
-                error('SamplingRatePlane invalid for rec %d.',m);
-            end
-            synchronous_frames = max(1,round(0.2*sampling_rate));
+            results_file = fullfile(recording_root,'results_analysis.mat');
             nPlanes = get_recording_n_planes(data,m);
-            metrics = init_empty_recording_metrics(nPlanes);
-            for p = 1:nPlanes
-                % Frequency
-                frequency_metrics = compute_tuner_frequency_metrics( ...
-                    data,m,sampling_rate,include_electroporated_cells,p);
-                metrics = merge_frequency_metrics(metrics,frequency_metrics,p);
-
-                % Motion modulation
-                motion_metrics = compute_tuner_motion_modulation_metrics( ...
-                    data,m,sampling_rate,include_electroporated_cells,p);
-                metrics = merge_motion_metrics(metrics,motion_metrics,p);
-
-                % Bursts
-                burst_metrics = compute_tuner_burst_metrics( ...
-                    data,m,sampling_rate,include_electroporated_cells, ...
-                    burst_options,p);
-                metrics = merge_burst_metrics(metrics,burst_metrics,p);
-
-                % Pairwise correlations
-                DF_gcamp = get_plane_matrix( ...
-                    data,'gcamp_plane',m,'DF_gcamp_by_plane',p);
-                DF_mtor = [];
-                if process_electroporated
-                    DF_mtor = get_plane_matrix( ...
-                        data,'electroporated_plane',m, ...
-                        'DF_electroporated_by_plane',p);
+            [metrics,cache_meta,cache_loaded,file_stamp] = ...
+                load_cached_recording_metrics(results_file,nPlanes);
+            [needs_compute,cache_meta,cache_meta_dirty] = ...
+                determine_metric_families_to_compute( ...
+                    metrics,cache_meta,family_defs,file_stamp,nPlanes);
+            if cache_loaded && ~any(structfun(@(x) logical(x),needs_compute))
+                fprintf('Rec %d : toutes les metrics sont a jour, aucun recalcul.\n',m);
+            end
+            if any(structfun(@(x) logical(x),needs_compute))
+                metadata_m = get_metadata_for_record(metadata,m);
+                if ~isfield(metadata_m,'gcamp_plane') || isempty(metadata_m.gcamp_plane)
+                    error('GCaMP metadata missing for rec %d.',m);
                 end
-                nFramesNetwork = max(size_or_zero(DF_gcamp,2),size_or_zero(DF_mtor,2));
-                bad_network = get_bad_seg_mask(data,m,p,nFramesNetwork);
-                network_metrics = compute_tuner_pairwise_correlations( ...
-                    DF_gcamp,DF_mtor,bad_network,sampling_rate,0.5);
-                metrics = merge_network_metrics( ...
-                    metrics,network_metrics,p,process_electroporated);
-
-                % SCEs GCaMP
-                Raster_gcamp = get_plane_matrix( ...
-                    data,'gcamp_plane',m,'Raster_gcamp_by_plane',p);
-                if ~isempty(Raster_gcamp)
-                    bad_sce = get_bad_seg_mask(data,m,p,size(Raster_gcamp,2));
-                    sce_freq = compute_tuner_sce_metrics( ...
-                        Raster_gcamp,sampling_rate,synchronous_frames,bad_sce);
-                    metrics.gcamp_plane.SCEs.frequency_per_cell_by_plane{p} = ...
-                        sce_freq;
-                    metrics.valid = true;
+                metadata_gcamp_m = metadata_m.gcamp_plane;
+                if ~isfield(metadata_gcamp_m,'SamplingRatePlane') || ...
+                        isempty(metadata_gcamp_m.SamplingRatePlane)
+                    error('SamplingRatePlane missing in GCaMP metadata for rec %d.',m);
                 end
-
-                % SCEs electroporees
-                Raster_mtor = [];
-                if process_electroporated
-                    Raster_mtor = get_plane_matrix( ...
-                        data,'electroporated_plane',m, ...
-                        'Raster_electroporated_by_plane',p);
-                    if ~isempty(Raster_mtor)
-                        bad_sce_mtor = get_bad_seg_mask( ...
-                            data,m,p,size(Raster_mtor,2));
-                        sce_freq_mtor = compute_tuner_sce_metrics( ...
-                            Raster_mtor,sampling_rate, ...
-                            synchronous_frames,bad_sce_mtor);
-                        metrics.electroporated_plane.SCEs. ...
-                            frequency_per_cell_by_plane{p} = sce_freq_mtor;
+                sampling_rate = parse_numeric_vector(metadata_gcamp_m.SamplingRatePlane);
+                if isempty(sampling_rate)
+                    error('SamplingRatePlane invalid for rec %d.',m);
+                end
+                sampling_rate = sampling_rate(1);
+                if ~isfinite(sampling_rate) || sampling_rate <= 0
+                    error('SamplingRatePlane invalid for rec %d.',m);
+                end
+                synchronous_frames = max(1,round(0.2*sampling_rate));
+                families = fieldnames(needs_compute);
+                for iFamily = 1:numel(families)
+                    family = families{iFamily};
+                    if needs_compute.(family)
+                        metrics = reset_metric_family(metrics,family,nPlanes);
+                        fprintf('Rec %d : recalcul %s uniquement.\n',m,family);
                     end
                 end
-
-                % SCEs combined : meme population que le tuner Combined.
-                if process_electroporated && ...
-                        ~isempty(Raster_gcamp) && ~isempty(Raster_mtor)
-                    nFramesCombined = min( ...
-                        size(Raster_gcamp,2),size(Raster_mtor,2));
-                    Raster_combined = [ ...
-                        Raster_gcamp(:,1:nFramesCombined); ...
-                        Raster_mtor(:,1:nFramesCombined)];
-                    bad_sce_combined = get_bad_seg_mask( ...
-                        data,m,p,nFramesCombined);
-                    sce_freq_combined = compute_tuner_sce_metrics( ...
-                        Raster_combined,sampling_rate, ...
-                        synchronous_frames,bad_sce_combined);
-                    metrics.combined_plane.SCEs. ...
-                        frequency_per_cell_by_plane{p} = sce_freq_combined;
+                for p = 1:nPlanes
+                    if needs_compute.frequency
+                        frequency_metrics = compute_tuner_frequency_metrics( ...
+                            data,m,sampling_rate,include_electroporated_cells,p);
+                        metrics = merge_frequency_metrics(metrics,frequency_metrics,p);
+                    end
+                    if needs_compute.motion
+                        motion_metrics = compute_tuner_motion_modulation_metrics( ...
+                            data,m,sampling_rate,include_electroporated_cells,p);
+                        metrics = merge_motion_metrics(metrics,motion_metrics,p);
+                    end
+                    if needs_compute.states
+                        state_metrics = compute_tuner_state_metrics( ...
+                            data,m,sampling_rate,include_electroporated_cells, ...
+                            [],p);
+                        metrics = merge_state_metrics(metrics,state_metrics,p);
+                    end
+                    if needs_compute.network
+                        DF_gcamp = get_plane_matrix( ...
+                            data,'gcamp_plane',m,'DF_gcamp_by_plane',p);
+                        DF_mtor = [];
+                        if process_electroporated
+                            DF_mtor = get_plane_matrix( ...
+                                data,'electroporated_plane',m, ...
+                                'DF_electroporated_by_plane',p);
+                        end
+                        nFramesNetwork = max( ...
+                            size_or_zero(DF_gcamp,2),size_or_zero(DF_mtor,2));
+                        bad_network = get_bad_seg_mask(data,m,p,nFramesNetwork);
+                        network_metrics = compute_tuner_pairwise_correlations( ...
+                            DF_gcamp,DF_mtor,bad_network,sampling_rate,0.5);
+                        metrics = merge_network_metrics( ...
+                            metrics,network_metrics,p,process_electroporated);
+                    end
+                    if needs_compute.sce
+                        Raster_gcamp = get_plane_matrix( ...
+                            data,'gcamp_plane',m,'Raster_gcamp_by_plane',p);
+                        if ~isempty(Raster_gcamp)
+                            bad_sce = get_bad_seg_mask( ...
+                                data,m,p,size(Raster_gcamp,2));
+                            sce_freq = compute_tuner_sce_metrics( ...
+                                Raster_gcamp,sampling_rate, ...
+                                synchronous_frames,bad_sce);
+                            metrics.gcamp_plane.SCEs. ...
+                                frequency_per_cell_by_plane{p} = sce_freq;
+                            metrics.valid = true;
+                        end
+                        Raster_mtor = [];
+                        if process_electroporated
+                            Raster_mtor = get_plane_matrix( ...
+                                data,'electroporated_plane',m, ...
+                                'Raster_electroporated_by_plane',p);
+                            if ~isempty(Raster_mtor)
+                                bad_sce_mtor = get_bad_seg_mask( ...
+                                    data,m,p,size(Raster_mtor,2));
+                                sce_freq_mtor = compute_tuner_sce_metrics( ...
+                                    Raster_mtor,sampling_rate, ...
+                                    synchronous_frames,bad_sce_mtor);
+                                metrics.electroporated_plane.SCEs. ...
+                                    frequency_per_cell_by_plane{p} = sce_freq_mtor;
+                            end
+                        end
+                        if process_electroporated && ...
+                                ~isempty(Raster_gcamp) && ~isempty(Raster_mtor)
+                            nFramesCombined = min( ...
+                                size(Raster_gcamp,2),size(Raster_mtor,2));
+                            Raster_combined = [ ...
+                                Raster_gcamp(:,1:nFramesCombined); ...
+                                Raster_mtor(:,1:nFramesCombined)];
+                            bad_sce_combined = get_bad_seg_mask( ...
+                                data,m,p,nFramesCombined);
+                            sce_freq_combined = compute_tuner_sce_metrics( ...
+                                Raster_combined,sampling_rate, ...
+                                synchronous_frames,bad_sce_combined);
+                            metrics.combined_plane.SCEs. ...
+                                frequency_per_cell_by_plane{p} = sce_freq_combined;
+                        end
+                    end
                 end
+                for iFamily = 1:numel(families)
+                    family = families{iFamily};
+                    if needs_compute.(family)
+                        cache_meta.(family) = make_family_cache_meta( ...
+                            family_defs.(family));
+                    end
+                end
+                save_recording_metrics_cache(results_file,metrics,cache_meta);
+            elseif cache_loaded && cache_meta_dirty
+                save_recording_metrics_cache(results_file,metrics,cache_meta);
             end
-            if ~metrics.valid
-                warning('Skipping rec %d (%s) - donnees GCaMP invalides.', ...
+            data.metrics{m} = metrics;
+            if ~isstruct(metrics) || ~isfield(metrics,'valid') || ~metrics.valid
+                warning('Skipping rec %d (%s) - metrics invalides.', ...
                     m,get_recording_label(gcamp_root_folders,m));
                 continue;
             end
@@ -164,21 +190,331 @@ function [results_analysis, results_table] = compute_export_basic_metrics( ...
             warning('Recording %d non exporte : voir la pile d''erreur ci-dessus.',m);
         end
     end
-
     if ~isempty(results_table)
         results_table = sortrows(results_table,{ ...
             'Type','Animal','AgeNumber','RecordingIndex','Plane','Branch','Metric'});
     end
 end
-
+function defs = metric_cache_family_definitions()
+    defs = struct();
+    defs.frequency = 'compute_tuner_frequency_metrics';
+    defs.motion = 'compute_tuner_motion_modulation_metrics';
+    defs.states = 'compute_tuner_state_metrics';
+    defs.network = 'compute_tuner_pairwise_correlations';
+    defs.sce = 'compute_tuner_sce_metrics';
+end
+function data = initialize_metrics_in_data(data,nRec)
+    if ~isstruct(data)
+        data = struct();
+    end
+    if ~isfield(data,'metrics') || ~iscell(data.metrics)
+        data.metrics = cell(nRec,1);
+        return;
+    end
+    data.metrics = data.metrics(:);
+    if numel(data.metrics) < nRec
+        data.metrics(end+1:nRec,1) = {[]};
+    elseif numel(data.metrics) > nRec
+        data.metrics = data.metrics(1:nRec);
+    end
+end
+function recording_root = get_recording_root(gcamp_root_folders,m)
+    recording_root = '';
+    if ~iscell(gcamp_root_folders) || numel(gcamp_root_folders) < m || ...
+            isempty(gcamp_root_folders{m})
+        return;
+    end
+    recording_root = char(string(gcamp_root_folders{m}));
+    if exist(recording_root,'dir') ~= 7
+        mkdir(recording_root);
+    end
+end
+function [metrics,cache_meta,loaded_ok,file_stamp] = ...
+        load_cached_recording_metrics(results_file,nPlanes)
+    metrics = init_empty_recording_metrics(nPlanes);
+    cache_meta = struct();
+    loaded_ok = false;
+    file_stamp = struct('datenum',NaN,'bytes',NaN);
+    if isempty(results_file) || exist(results_file,'file') ~= 2
+        return;
+    end
+    d = dir(results_file);
+    if ~isempty(d)
+        file_stamp.datenum = d(1).datenum;
+        file_stamp.bytes = d(1).bytes;
+    end
+    info = whos('-file',results_file);
+    names = {info.name};
+    if ~ismember('metrics',names)
+        return;
+    end
+    vars_to_load = {'metrics'};
+    if ismember('metrics_cache_meta',names)
+        vars_to_load{end+1} = 'metrics_cache_meta';
+    end
+    loaded = load(results_file,vars_to_load{:});
+    if ~isfield(loaded,'metrics') || ~isstruct(loaded.metrics)
+        return;
+    end
+    metrics = loaded.metrics;
+    metrics = normalize_cached_metrics(metrics,nPlanes);
+    if isfield(loaded,'metrics_cache_meta') && ...
+            isstruct(loaded.metrics_cache_meta)
+        cache_meta = loaded.metrics_cache_meta;
+    end
+    loaded_ok = true;
+end
+function [needs_compute,cache_meta,cache_meta_dirty] = ...
+        determine_metric_families_to_compute( ...
+            metrics,cache_meta,defs,file_stamp,nPlanes)
+    families = fieldnames(defs);
+    needs_compute = struct();
+    cache_meta_dirty = false;
+    for i = 1:numel(families)
+        family = families{i};
+        function_name = defs.(family);
+        current_stamp = get_compute_function_stamp(function_name);
+        has_data = metric_family_has_cache(metrics,family,nPlanes);
+        if isfield(cache_meta,family) && isstruct(cache_meta.(family))
+            stamp_matches = function_stamp_matches( ...
+                cache_meta.(family),current_stamp);
+            needs_compute.(family) = ~stamp_matches;
+            if ~stamp_matches
+                fprintf('%s modifie depuis le cache -> recalcul %s.\n', ...
+                    function_name,family);
+            end
+        else
+            legacy_is_fresh = has_data && ...
+                legacy_cache_is_newer_than_function(file_stamp,current_stamp);
+            needs_compute.(family) = ~legacy_is_fresh;
+            if legacy_is_fresh
+                cache_meta.(family) = make_family_cache_meta(function_name);
+                cache_meta_dirty = true;
+            end
+        end
+    end
+end
+function tf = legacy_cache_is_newer_than_function(file_stamp,function_stamp)
+    tf = false;
+    if ~isstruct(file_stamp) || ~isfield(file_stamp,'datenum') || ...
+            ~isfinite(file_stamp.datenum)
+        return;
+    end
+    if ~isstruct(function_stamp) || ~isfield(function_stamp,'datenum') || ...
+            ~isfinite(function_stamp.datenum)
+        return;
+    end
+    tf = file_stamp.datenum >= function_stamp.datenum;
+end
+function meta = make_family_cache_meta(function_name)
+    stamp = get_compute_function_stamp(function_name);
+    meta = stamp;
+    meta.saved_at = now;
+end
+function stamp = get_compute_function_stamp(function_name)
+    stamp = struct( ...
+        'function_name',char(string(function_name)), ...
+        'path','', ...
+        'datenum',NaN, ...
+        'bytes',NaN);
+    function_path = which(function_name);
+    if isempty(function_path)
+        error('%s.m est introuvable.',function_name);
+    end
+    d = dir(function_path);
+    if isempty(d)
+        error('Impossible de lire les informations de %s.',function_path);
+    end
+    stamp.path = function_path;
+    stamp.datenum = d(1).datenum;
+    stamp.bytes = d(1).bytes;
+end
+function tf = function_stamp_matches(saved,current)
+    tf = false;
+    required = {'function_name','path','datenum','bytes'};
+    if ~isstruct(saved) || ~isstruct(current) || ...
+            ~all(isfield(saved,required)) || ~all(isfield(current,required))
+        return;
+    end
+    if ~strcmp(char(string(saved.function_name)), ...
+            char(string(current.function_name)))
+        return;
+    end
+    if ~strcmpi(char(string(saved.path)),char(string(current.path)))
+        return;
+    end
+    if ~isfinite(double(saved.datenum)) || ~isfinite(double(current.datenum))
+        return;
+    end
+    tf = abs(double(saved.datenum)-double(current.datenum)) < 1e-10 && ...
+        isequal(double(saved.bytes),double(current.bytes));
+end
+function tf = metric_family_has_cache(metrics,family,nPlanes)
+    tf = false;
+    if ~isstruct(metrics)
+        return;
+    end
+    switch family
+        case 'frequency'
+            tf = has_plane_cache_field(metrics,'gcamp_plane','activity', ...
+                'freq_by_plane',nPlanes);
+        case 'motion'
+            tf = has_plane_cache_field(metrics,'gcamp_plane','activity', ...
+                'motion_modulation_index_by_plane',nPlanes);
+        case 'states'
+            tf = has_plane_cache_field(metrics,'gcamp_plane','activity', ...
+                'mean_sustained_time_fraction_by_plane',nPlanes) && ...
+                has_plane_cache_field(metrics,'gcamp_plane','activity', ...
+                'mean_silent_time_fraction_by_plane',nPlanes) && ...
+                has_plane_cache_field(metrics,'gcamp_plane','activity', ...
+                'mean_basal_time_fraction_by_plane',nPlanes);
+        case 'network'
+            tf = has_plane_cache_field(metrics,'gcamp_plane','correlations', ...
+                'max_corr_gcamp_gcamp_by_plane',nPlanes) && ...
+                has_plane_cache_field(metrics,'gcamp_plane','correlations', ...
+                'coupling_gcamp_gcamp_by_plane',nPlanes);
+        case 'sce'
+            tf = has_plane_cache_field(metrics,'gcamp_plane','SCEs', ...
+                'frequency_per_cell_by_plane',nPlanes);
+    end
+end
+function tf = has_plane_cache_field(metrics,branch,section,field,nPlanes)
+    tf = false;
+    if ~isfield(metrics,branch) || ~isstruct(metrics.(branch)) || ...
+            ~isfield(metrics.(branch),section) || ...
+            ~isstruct(metrics.(branch).(section)) || ...
+            ~isfield(metrics.(branch).(section),field)
+        return;
+    end
+    values = metrics.(branch).(section).(field);
+    if ~iscell(values) || numel(values) < nPlanes
+        return;
+    end
+    values = values(1:nPlanes);
+    tf = any(~cellfun(@isempty,values));
+end
+function metrics = normalize_cached_metrics(metrics,nPlanes)
+    template = init_empty_recording_metrics(nPlanes);
+    metrics = merge_struct_recursive(template,metrics);
+    metrics = normalize_metric_plane_cells(metrics,nPlanes);
+end
+function out = merge_struct_recursive(base,overlay)
+    out = base;
+    if ~isstruct(overlay)
+        return;
+    end
+    fields = fieldnames(overlay);
+    for i = 1:numel(fields)
+        fn = fields{i};
+        if isfield(out,fn) && isstruct(out.(fn)) && isstruct(overlay.(fn))
+            out.(fn) = merge_struct_recursive(out.(fn),overlay.(fn));
+        else
+            out.(fn) = overlay.(fn);
+        end
+    end
+end
+function metrics = normalize_metric_plane_cells(metrics,nPlanes)
+    branches = {'gcamp_plane','electroporated_plane','combined_plane'};
+    for b = 1:numel(branches)
+        branch = branches{b};
+        if ~isfield(metrics,branch) || ~isstruct(metrics.(branch))
+            continue;
+        end
+        sections = fieldnames(metrics.(branch));
+        for s = 1:numel(sections)
+            section = sections{s};
+            if ~isstruct(metrics.(branch).(section))
+                continue;
+            end
+            fields = fieldnames(metrics.(branch).(section));
+            for f = 1:numel(fields)
+                fn = fields{f};
+                value = metrics.(branch).(section).(fn);
+                if iscell(value)
+                    value = value(:).';
+                    if numel(value) < nPlanes
+                        value(end+1:nPlanes) = {[]};
+                    elseif numel(value) > nPlanes
+                        value = value(1:nPlanes);
+                    end
+                    metrics.(branch).(section).(fn) = value;
+                end
+            end
+        end
+    end
+end
+function metrics = reset_metric_family(metrics,family,nPlanes)
+    empty = cell(1,nPlanes);
+    switch family
+        case 'frequency'
+            metrics.gcamp_plane.activity.freq_by_plane = empty;
+            metrics.electroporated_plane.activity.freq_by_plane = empty;
+        case 'motion'
+            fields = {'motion_modulation_index_by_plane', ...
+                'motion_modulated_fraction_by_plane'};
+            for i = 1:numel(fields)
+                metrics.gcamp_plane.activity.(fields{i}) = empty;
+                metrics.electroporated_plane.activity.(fields{i}) = empty;
+            end
+        case 'states'
+            fields = { ...
+                'sustained_cell_proportion_by_plane', ...
+                'mean_sustained_periods_per_cell_by_plane', ...
+                'mean_sustained_frequency_by_plane', ...
+                'mean_sustained_time_fraction_by_plane', ...
+                'silent_cell_proportion_by_plane', ...
+                'mean_silent_periods_per_cell_by_plane', ...
+                'mean_silence_duration_by_plane', ...
+                'mean_silent_time_fraction_by_plane', ...
+                'mean_basal_time_fraction_by_plane'};
+            for i = 1:numel(fields)
+                metrics.gcamp_plane.activity.(fields{i}) = empty;
+                metrics.electroporated_plane.activity.(fields{i}) = empty;
+            end
+        case 'network'
+            empty_metrics = init_empty_recording_metrics(nPlanes);
+            metrics.gcamp_plane.correlations = ...
+                empty_metrics.gcamp_plane.correlations;
+            metrics.electroporated_plane.correlations = ...
+                empty_metrics.electroporated_plane.correlations;
+            metrics.combined_plane.correlations = ...
+                empty_metrics.combined_plane.correlations;
+            metrics.coupling_max_lag_sec = 0.5;
+        case 'sce'
+            metrics.gcamp_plane.SCEs.frequency_per_cell_by_plane = empty;
+            metrics.electroporated_plane.SCEs.frequency_per_cell_by_plane = empty;
+            metrics.combined_plane.SCEs.frequency_per_cell_by_plane = empty;
+    end
+end
+function save_recording_metrics_cache(results_file,metrics,metrics_cache_meta)
+    if isempty(results_file)
+        return;
+    end
+    outdir = fileparts(results_file);
+    if exist(outdir,'dir') ~= 7
+        mkdir(outdir);
+    end
+    if exist(results_file,'file') == 2
+        save(results_file,'metrics','metrics_cache_meta','-append');
+    else
+        save(results_file,'metrics','metrics_cache_meta');
+    end
+end
 function metrics = init_empty_recording_metrics(nPlanes)
     empty = cell(1,nPlanes);
     activity = struct( ...
         'freq_by_plane',{empty}, ...
         'motion_modulation_index_by_plane',{empty}, ...
         'motion_modulated_fraction_by_plane',{empty}, ...
-        'burst_cell_proportion_by_plane',{empty}, ...
-        'mean_bursts_per_cell_by_plane',{empty});
+        'sustained_cell_proportion_by_plane',{empty}, ...
+        'mean_sustained_periods_per_cell_by_plane',{empty}, ...
+        'mean_sustained_frequency_by_plane',{empty}, ...
+        'mean_sustained_time_fraction_by_plane',{empty}, ...
+        'silent_cell_proportion_by_plane',{empty}, ...
+        'mean_silent_periods_per_cell_by_plane',{empty}, ...
+        'mean_silence_duration_by_plane',{empty}, ...
+        'mean_silent_time_fraction_by_plane',{empty}, ...
+        'mean_basal_time_fraction_by_plane',{empty});
     gcamp_corr = struct( ...
         'max_corr_gcamp_gcamp_by_plane',{empty}, ...
         'coupling_gcamp_gcamp_by_plane',{empty}, ...
@@ -208,7 +544,6 @@ function metrics = init_empty_recording_metrics(nPlanes)
         'correlations',combined_corr, ...
         'SCEs',sce);
 end
-
 function metrics = merge_frequency_metrics(metrics,source,p)
     if ~isstruct(source) || ~isfield(source,'gcamp_plane')
         return;
@@ -224,7 +559,6 @@ function metrics = merge_frequency_metrics(metrics,source,p)
         metrics.electroporated_plane.activity.freq_by_plane{p} = values;
     end
 end
-
 function metrics = merge_motion_metrics(metrics,source,p)
     fields = {'motion_modulation_index_by_plane', ...
         'motion_modulated_fraction_by_plane'};
@@ -242,9 +576,17 @@ function metrics = merge_motion_metrics(metrics,source,p)
         end
     end
 end
-
-function metrics = merge_burst_metrics(metrics,source,p)
-    fields = {'burst_cell_proportion_by_plane','mean_bursts_per_cell_by_plane'};
+function metrics = merge_state_metrics(metrics,source,p)
+    fields = { ...
+        'sustained_cell_proportion_by_plane', ...
+        'mean_sustained_periods_per_cell_by_plane', ...
+        'mean_sustained_frequency_by_plane', ...
+        'mean_sustained_time_fraction_by_plane', ...
+        'silent_cell_proportion_by_plane', ...
+        'mean_silent_periods_per_cell_by_plane', ...
+        'mean_silence_duration_by_plane', ...
+        'mean_silent_time_fraction_by_plane', ...
+        'mean_basal_time_fraction_by_plane'};
     for k = 1:numel(fields)
         field = fields{k};
         value = get_activity_plane_value(source,'gcamp_plane',field,p);
@@ -258,7 +600,6 @@ function metrics = merge_burst_metrics(metrics,source,p)
         end
     end
 end
-
 function metrics = merge_network_metrics(metrics,network,p,process_electroporated)
     if ~isstruct(network)
         return;
@@ -325,7 +666,6 @@ function metrics = merge_network_metrics(metrics,network,p,process_electroporate
         end
     end
 end
-
 function value = get_activity_plane_value(source,branch,field,p)
     value = [];
     if ~isstruct(source) || ~isfield(source,branch) || ...
@@ -341,7 +681,6 @@ function value = get_activity_plane_value(source,branch,field,p)
     end
     value = A.(field){p};
 end
-
 function results_analysis = init_empty_results_analysis(nRec)
     results_analysis = struct( ...
         'gcamp_plane',struct(), ...
@@ -352,8 +691,15 @@ function results_analysis = init_empty_results_analysis(nRec)
         'FrequencyPerCell',{cell(nRec,1)}, ...
         'MotionModulationIndex',{cell(nRec,1)}, ...
         'MotionModulatedFraction',{cell(nRec,1)}, ...
-        'BurstCellProportion',{cell(nRec,1)}, ...
-        'MeanBurstsPerCell',{cell(nRec,1)});
+        'SustainedCellProportion',{cell(nRec,1)}, ...
+        'MeanSustainedPeriodsPerCell',{cell(nRec,1)}, ...
+        'MeanSustainedFrequency',{cell(nRec,1)}, ...
+        'MeanSustainedTimeFraction',{cell(nRec,1)}, ...
+        'SilentCellProportion',{cell(nRec,1)}, ...
+        'MeanSilentPeriodsPerCell',{cell(nRec,1)}, ...
+        'MeanSilenceDuration',{cell(nRec,1)}, ...
+        'MeanSilentTimeFraction',{cell(nRec,1)}, ...
+        'MeanBasalTimeFraction',{cell(nRec,1)});
     results_analysis.gcamp_plane.correlations = struct( ...
         'max_corr_gcamp_gcamp_by_plane',{cell(nRec,1)}, ...
         'coupling_gcamp_gcamp_by_plane',{cell(nRec,1)}, ...
@@ -364,8 +710,15 @@ function results_analysis = init_empty_results_analysis(nRec)
         'FrequencyPerCell',{cell(nRec,1)}, ...
         'MotionModulationIndex',{cell(nRec,1)}, ...
         'MotionModulatedFraction',{cell(nRec,1)}, ...
-        'BurstCellProportion',{cell(nRec,1)}, ...
-        'MeanBurstsPerCell',{cell(nRec,1)});
+        'SustainedCellProportion',{cell(nRec,1)}, ...
+        'MeanSustainedPeriodsPerCell',{cell(nRec,1)}, ...
+        'MeanSustainedFrequency',{cell(nRec,1)}, ...
+        'MeanSustainedTimeFraction',{cell(nRec,1)}, ...
+        'SilentCellProportion',{cell(nRec,1)}, ...
+        'MeanSilentPeriodsPerCell',{cell(nRec,1)}, ...
+        'MeanSilenceDuration',{cell(nRec,1)}, ...
+        'MeanSilentTimeFraction',{cell(nRec,1)}, ...
+        'MeanBasalTimeFraction',{cell(nRec,1)});
     results_analysis.electroporated_plane.correlations = struct( ...
         'max_corr_gcamp_mtor_by_plane',{cell(nRec,1)}, ...
         'max_corr_mtor_mtor_by_plane',{cell(nRec,1)}, ...
@@ -380,7 +733,6 @@ function results_analysis = init_empty_results_analysis(nRec)
     results_analysis.combined_plane.SCEs = struct( ...
         'FrequencyPerCell',{cell(nRec,1)});
 end
-
 function results_analysis = store_metrics_in_results_analysis( ...
         results_analysis,metrics,m,process_electroporated)
     if isfield(metrics,'coupling_max_lag_sec') && ...
@@ -395,10 +747,24 @@ function results_analysis = store_metrics_in_results_analysis( ...
         A.motion_modulation_index_by_plane;
     results_analysis.gcamp_plane.activity.MotionModulatedFraction{m} = ...
         A.motion_modulated_fraction_by_plane;
-    results_analysis.gcamp_plane.activity.BurstCellProportion{m} = ...
-        A.burst_cell_proportion_by_plane;
-    results_analysis.gcamp_plane.activity.MeanBurstsPerCell{m} = ...
-        A.mean_bursts_per_cell_by_plane;
+    results_analysis.gcamp_plane.activity.SustainedCellProportion{m} = ...
+        A.sustained_cell_proportion_by_plane;
+    results_analysis.gcamp_plane.activity.MeanSustainedPeriodsPerCell{m} = ...
+        A.mean_sustained_periods_per_cell_by_plane;
+    results_analysis.gcamp_plane.activity.MeanSustainedFrequency{m} = ...
+        A.mean_sustained_frequency_by_plane;
+    results_analysis.gcamp_plane.activity.MeanSustainedTimeFraction{m} = ...
+        A.mean_sustained_time_fraction_by_plane;
+    results_analysis.gcamp_plane.activity.SilentCellProportion{m} = ...
+        A.silent_cell_proportion_by_plane;
+    results_analysis.gcamp_plane.activity.MeanSilentPeriodsPerCell{m} = ...
+        A.mean_silent_periods_per_cell_by_plane;
+    results_analysis.gcamp_plane.activity.MeanSilenceDuration{m} = ...
+        A.mean_silence_duration_by_plane;
+    results_analysis.gcamp_plane.activity.MeanSilentTimeFraction{m} = ...
+        A.mean_silent_time_fraction_by_plane;
+    results_analysis.gcamp_plane.activity.MeanBasalTimeFraction{m} = ...
+        A.mean_basal_time_fraction_by_plane;
     results_analysis.gcamp_plane.correlations. ...
         max_corr_gcamp_gcamp_by_plane{m} = ...
         metrics.gcamp_plane.correlations.max_corr_gcamp_gcamp_by_plane;
@@ -420,10 +786,24 @@ function results_analysis = store_metrics_in_results_analysis( ...
         A.motion_modulation_index_by_plane;
     results_analysis.electroporated_plane.activity.MotionModulatedFraction{m} = ...
         A.motion_modulated_fraction_by_plane;
-    results_analysis.electroporated_plane.activity.BurstCellProportion{m} = ...
-        A.burst_cell_proportion_by_plane;
-    results_analysis.electroporated_plane.activity.MeanBurstsPerCell{m} = ...
-        A.mean_bursts_per_cell_by_plane;
+    results_analysis.electroporated_plane.activity.SustainedCellProportion{m} = ...
+        A.sustained_cell_proportion_by_plane;
+    results_analysis.electroporated_plane.activity.MeanSustainedPeriodsPerCell{m} = ...
+        A.mean_sustained_periods_per_cell_by_plane;
+    results_analysis.electroporated_plane.activity.MeanSustainedFrequency{m} = ...
+        A.mean_sustained_frequency_by_plane;
+    results_analysis.electroporated_plane.activity.MeanSustainedTimeFraction{m} = ...
+        A.mean_sustained_time_fraction_by_plane;
+    results_analysis.electroporated_plane.activity.SilentCellProportion{m} = ...
+        A.silent_cell_proportion_by_plane;
+    results_analysis.electroporated_plane.activity.MeanSilentPeriodsPerCell{m} = ...
+        A.mean_silent_periods_per_cell_by_plane;
+    results_analysis.electroporated_plane.activity.MeanSilenceDuration{m} = ...
+        A.mean_silence_duration_by_plane;
+    results_analysis.electroporated_plane.activity.MeanSilentTimeFraction{m} = ...
+        A.mean_silent_time_fraction_by_plane;
+    results_analysis.electroporated_plane.activity.MeanBasalTimeFraction{m} = ...
+        A.mean_basal_time_fraction_by_plane;
     results_analysis.electroporated_plane.correlations. ...
         max_corr_gcamp_mtor_by_plane{m} = ...
         metrics.electroporated_plane.correlations.max_corr_gcamp_mtor_by_plane;
@@ -451,7 +831,6 @@ function results_analysis = store_metrics_in_results_analysis( ...
     results_analysis.combined_plane.SCEs.FrequencyPerCell{m} = ...
         metrics.combined_plane.SCEs.frequency_per_cell_by_plane;
 end
-
 function results_table = append_all_metrics_to_results_table( ...
         results_table,metrics,current_type,current_animal_group, ...
         age_label,age_number,date_name,session_id,m,process_electroporated)
@@ -470,12 +849,40 @@ function results_table = append_all_metrics_to_results_table( ...
         A.motion_modulated_fraction_by_plane,"fraction");
     results_table = append_values_by_plane(results_table, ...
         current_type,current_animal_group,age_label,age_number,date_name, ...
-        session_id,m,"gcamp_plane.activity","BurstCellProportion", ...
-        A.burst_cell_proportion_by_plane,"fraction");
+        session_id,m,"gcamp_plane.activity","SustainedCellProportion", ...
+        A.sustained_cell_proportion_by_plane,"fraction");
     results_table = append_values_by_plane(results_table, ...
         current_type,current_animal_group,age_label,age_number,date_name, ...
-        session_id,m,"gcamp_plane.activity","MeanBurstsPerCell", ...
-        A.mean_bursts_per_cell_by_plane,"bursts/cell");
+        session_id,m,"gcamp_plane.activity","MeanSustainedPeriodsPerCell", ...
+        A.mean_sustained_periods_per_cell_by_plane,"periods/cell");
+    results_table = append_values_by_plane(results_table, ...
+        current_type,current_animal_group,age_label,age_number,date_name, ...
+        session_id,m,"gcamp_plane.activity","MeanSustainedFrequency", ...
+        A.mean_sustained_frequency_by_plane,"Hz");
+    results_table = append_values_by_plane(results_table, ...
+        current_type,current_animal_group,age_label,age_number,date_name, ...
+        session_id,m,"gcamp_plane.activity","MeanSustainedTimeFraction", ...
+        A.mean_sustained_time_fraction_by_plane,"fraction");
+    results_table = append_values_by_plane(results_table, ...
+        current_type,current_animal_group,age_label,age_number,date_name, ...
+        session_id,m,"gcamp_plane.activity","SilentCellProportion", ...
+        A.silent_cell_proportion_by_plane,"fraction");
+    results_table = append_values_by_plane(results_table, ...
+        current_type,current_animal_group,age_label,age_number,date_name, ...
+        session_id,m,"gcamp_plane.activity","MeanSilentPeriodsPerCell", ...
+        A.mean_silent_periods_per_cell_by_plane,"periods/cell");
+    results_table = append_values_by_plane(results_table, ...
+        current_type,current_animal_group,age_label,age_number,date_name, ...
+        session_id,m,"gcamp_plane.activity","MeanSilenceDuration", ...
+        A.mean_silence_duration_by_plane,"s");
+    results_table = append_values_by_plane(results_table, ...
+        current_type,current_animal_group,age_label,age_number,date_name, ...
+        session_id,m,"gcamp_plane.activity","MeanSilentTimeFraction", ...
+        A.mean_silent_time_fraction_by_plane,"fraction");
+    results_table = append_values_by_plane(results_table, ...
+        current_type,current_animal_group,age_label,age_number,date_name, ...
+        session_id,m,"gcamp_plane.activity","MeanBasalTimeFraction", ...
+        A.mean_basal_time_fraction_by_plane,"fraction");
     results_table = append_values_by_plane(results_table, ...
         current_type,current_animal_group,age_label,age_number,date_name, ...
         session_id,m,"gcamp_plane.correlations", ...
@@ -511,12 +918,40 @@ function results_table = append_all_metrics_to_results_table( ...
         A.motion_modulated_fraction_by_plane,"fraction");
     results_table = append_values_by_plane(results_table, ...
         current_type,current_animal_group,age_label,age_number,date_name, ...
-        session_id,m,"electroporated_plane.activity","BurstCellProportion", ...
-        A.burst_cell_proportion_by_plane,"fraction");
+        session_id,m,"electroporated_plane.activity","SustainedCellProportion", ...
+        A.sustained_cell_proportion_by_plane,"fraction");
     results_table = append_values_by_plane(results_table, ...
         current_type,current_animal_group,age_label,age_number,date_name, ...
-        session_id,m,"electroporated_plane.activity","MeanBurstsPerCell", ...
-        A.mean_bursts_per_cell_by_plane,"bursts/cell");
+        session_id,m,"electroporated_plane.activity","MeanSustainedPeriodsPerCell", ...
+        A.mean_sustained_periods_per_cell_by_plane,"periods/cell");
+    results_table = append_values_by_plane(results_table, ...
+        current_type,current_animal_group,age_label,age_number,date_name, ...
+        session_id,m,"electroporated_plane.activity","MeanSustainedFrequency", ...
+        A.mean_sustained_frequency_by_plane,"Hz");
+    results_table = append_values_by_plane(results_table, ...
+        current_type,current_animal_group,age_label,age_number,date_name, ...
+        session_id,m,"electroporated_plane.activity","MeanSustainedTimeFraction", ...
+        A.mean_sustained_time_fraction_by_plane,"fraction");
+    results_table = append_values_by_plane(results_table, ...
+        current_type,current_animal_group,age_label,age_number,date_name, ...
+        session_id,m,"electroporated_plane.activity","SilentCellProportion", ...
+        A.silent_cell_proportion_by_plane,"fraction");
+    results_table = append_values_by_plane(results_table, ...
+        current_type,current_animal_group,age_label,age_number,date_name, ...
+        session_id,m,"electroporated_plane.activity","MeanSilentPeriodsPerCell", ...
+        A.mean_silent_periods_per_cell_by_plane,"periods/cell");
+    results_table = append_values_by_plane(results_table, ...
+        current_type,current_animal_group,age_label,age_number,date_name, ...
+        session_id,m,"electroporated_plane.activity","MeanSilenceDuration", ...
+        A.mean_silence_duration_by_plane,"s");
+    results_table = append_values_by_plane(results_table, ...
+        current_type,current_animal_group,age_label,age_number,date_name, ...
+        session_id,m,"electroporated_plane.activity","MeanSilentTimeFraction", ...
+        A.mean_silent_time_fraction_by_plane,"fraction");
+    results_table = append_values_by_plane(results_table, ...
+        current_type,current_animal_group,age_label,age_number,date_name, ...
+        session_id,m,"electroporated_plane.activity","MeanBasalTimeFraction", ...
+        A.mean_basal_time_fraction_by_plane,"fraction");
     results_table = append_values_by_plane(results_table, ...
         current_type,current_animal_group,age_label,age_number,date_name, ...
         session_id,m,"electroporated_plane.correlations", ...
@@ -558,7 +993,6 @@ function results_table = append_all_metrics_to_results_table( ...
         metrics.combined_plane.SCEs.frequency_per_cell_by_plane, ...
         "SCE participations/min");
 end
-
 function results_table = init_results_table()
     results_table = table( ...
         string.empty(0,1),string.empty(0,1),string.empty(0,1),nan(0,1), ...
@@ -568,7 +1002,6 @@ function results_table = init_results_table()
         'VariableNames',{'Type','Animal','Age','AgeNumber','Date', ...
         'SessionID','RecordingIndex','Plane','Branch','Metric','Value','N','Unit'});
 end
-
 function results_table = append_values_by_plane( ...
         results_table,current_type,animal_id,age_label,age_number, ...
         date_name,session_id,recording_index,branch_name,metric_name, ...
@@ -585,7 +1018,6 @@ function results_table = append_values_by_plane( ...
         results_table = [results_table;row]; %#ok<AGROW>
     end
 end
-
 function row = make_results_row( ...
         current_type,animal_id,age_label,age_number,date_name,session_id, ...
         recording_index,plane_number,branch_name,metric_name, ...
@@ -599,7 +1031,6 @@ function row = make_results_row( ...
         'VariableNames',{'Type','Animal','Age','AgeNumber','Date', ...
         'SessionID','RecordingIndex','Plane','Branch','Metric','Value','N','Unit'});
 end
-
 function values_by_plane = normalize_values_by_plane(values)
     if isempty(values)
         values_by_plane = {};
@@ -611,7 +1042,6 @@ function values_by_plane = normalize_values_by_plane(values)
         values_by_plane = {};
     end
 end
-
 function [mean_value,n_values] = summarize_numeric_values(values)
     mean_value = NaN;
     n_values = 0;
@@ -638,7 +1068,6 @@ function [mean_value,n_values] = summarize_numeric_values(values)
         mean_value = mean(values,'omitnan');
     end
 end
-
 function nPlanes = get_recording_n_planes(data,m)
     nPlanes = 0;
     candidates = { ...
@@ -674,7 +1103,6 @@ function nPlanes = get_recording_n_planes(data,m)
     end
     nPlanes = max(1,nPlanes);
 end
-
 function X = get_plane_matrix(data,branch_name,m,field_name,p)
     X = [];
     if ~isstruct(data) || ~isfield(data,branch_name) || ...
@@ -695,7 +1123,6 @@ function X = get_plane_matrix(data,branch_name,m,field_name,p)
         X = planes;
     end
 end
-
 function bad = get_bad_seg_mask(data,m,p,nFrames)
     bad = false(1,max(0,nFrames));
     if nFrames <= 0 || ~isstruct(data) || ~isfield(data,'motion') || ...
@@ -719,7 +1146,6 @@ function bad = get_bad_seg_mask(data,m,p,nFrames)
     end
     bad = convert_bad_segs_to_mask(bad_segs,nFrames);
 end
-
 function bad = convert_bad_segs_to_mask(bad_segs,nFrames)
     bad = false(1,nFrames);
     if isempty(bad_segs) || ~isnumeric(bad_segs)
@@ -752,7 +1178,6 @@ function bad = convert_bad_segs_to_mask(bad_segs,nFrames)
         end
     end
 end
-
 function value = size_or_zero(X,dim)
     if isempty(X)
         value = 0;
@@ -760,7 +1185,6 @@ function value = size_or_zero(X,dim)
         value = size(X,dim);
     end
 end
-
 function label = get_recording_label(gcamp_root_folders,m)
     label = sprintf('rec %d',m);
     if iscell(gcamp_root_folders) && numel(gcamp_root_folders) >= m && ...
@@ -768,7 +1192,6 @@ function label = get_recording_label(gcamp_root_folders,m)
         label = char(string(gcamp_root_folders{m}));
     end
 end
-
 function date_name = get_date_name_from_path(date_group_paths,m)
     date_name = "";
     if isempty(date_group_paths) || numel(date_group_paths) < m || ...
@@ -778,7 +1201,6 @@ function date_name = get_date_name_from_path(date_group_paths,m)
     [~,current_date] = fileparts(date_group_paths{m});
     date_name = string(current_date);
 end
-
 function age_label = get_age_for_recording(current_ages,m)
     age_label = "";
     if isempty(current_ages)
@@ -804,7 +1226,6 @@ function age_label = get_age_for_recording(current_ages,m)
         end
     end
 end
-
 function age_number = extract_age_number(age_label)
     age_number = NaN;
     if strlength(string(age_label)) == 0
@@ -815,7 +1236,6 @@ function age_number = extract_age_number(age_label)
         age_number = str2double(token);
     end
 end
-
 function metadata_m = get_metadata_for_record(metadata,idx)
     metadata_m = struct();
     if isempty(metadata) || ~isstruct(metadata)
@@ -838,7 +1258,6 @@ function metadata_m = get_metadata_for_record(metadata,idx)
         end
     end
 end
-
 function v = parse_numeric_vector(x)
     v = [];
     if isempty(x)

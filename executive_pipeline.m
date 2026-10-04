@@ -98,7 +98,7 @@ if ~selected_groups_reloaded
             selected_groups);
 
 
-    % --------------------------------------------------------
+    %% --------------------------------------------------------
     % DATA PROCESSING
     % ---------------------------------------------------------
     processing_mode = 'load_only';
@@ -126,15 +126,6 @@ if ~selected_groups_reloaded
             automatic_selection, ...
             recap_all, ...
             detection_mode);
-
-    %% ============================================================
-    % Trier selected_groups selon recording_keep
-    % ============================================================
-    
-    [selected_groups, recap_all] = ...
-        filter_selected_groups_by_recording_keep( ...
-            selected_groups, recap_all);
-   
 end
 
 
@@ -158,6 +149,15 @@ save_selected_groups( ...
 %
 % Toujours exécuté, même après reload
 % ============================================================
+
+% ============================================================
+% Trier selected_groups selon recording_keep
+% ============================================================
+
+[selected_groups, recap_all] = ...
+    filter_selected_groups_by_recording_keep( ...
+        selected_groups, recap_all);
+   
 
 [selected_groups, results_table] = ...
     compute_DF( ...

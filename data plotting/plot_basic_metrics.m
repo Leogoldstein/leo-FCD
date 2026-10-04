@@ -11,8 +11,13 @@ function figs = plot_basic_metrics( ...
 %   - Activity frequency
 %   - Maximum pairwise Pearson correlation
 %   - Coupling to population mean (max |r|, +/- 0.5 s)
-%   - Cells with >= 1 burst
-%   - Mean bursts per cell
+%   - Cells with >= 1 sustained-activity period
+%   - Mean sustained periods per cell
+%   - Mean sustained-state frequency
+%   - Cells with >= 1 silent period
+%   - Mean silent periods per cell
+%   - Mean silence duration
+%   - State occupancy: sustained / basal / silent time fractions
 %   - SCE participation frequency per cell
 %   - Motion modulation index
 %   - Fraction of locomotion-modulated neurons (MMI > 0)
@@ -22,6 +27,9 @@ function figs = plot_basic_metrics( ...
 % - include_electroporated est conserve uniquement pour compatibilite.
 % - Aucune figure autonome par animal n'est generee.
 % - Une figure deja presente sur disque n'est jamais recreee.
+% - Les recordings avec crise epileptique sont marques par un asterisque rouge.
+% - Ils restent visibles dans les distributions/trajectoires mais sont exclus
+%   uniquement de la moyenne glissante populationnelle noire.
 %
 % ENTREES :
 %   output_folders_type{t}             -> dossier racine du type
@@ -143,6 +151,28 @@ function figs = plot_basic_metrics( ...
                             current_type, def.Field, ME.message);
                     end
                 end
+                state_filename = sprintf('%s_StateOccupancy_type_medians_by_age.png', ...
+                    sanitize_filename_basic_metrics(current_type));
+                state_out_path = fullfile(type_folder,state_filename);
+                type_key = matlab.lang.makeValidName(current_type);
+                figs.(type_key).type.StateOccupancy = state_out_path;
+                if exist(state_out_path,'file') ~= 2
+                    stateFig = [];
+                    try
+                        stateFig = make_state_occupancy_figure( ...
+                            type_records,type_ages,'type',current_type,'');
+                        if ~isempty(stateFig)
+                            save_figure_png(stateFig,type_folder,state_filename);
+                        end
+                    catch ME
+                        warning('Type StateOccupancy %s: %s',current_type,ME.message);
+                    end
+                    if ~isempty(stateFig) && isgraphics(stateFig)
+                        close(stateFig);
+                    end
+                else
+                    fprintf('Figure already exists, skipped: %s\n',state_out_path);
+                end
             end
         end
         %==============================================================%
@@ -206,6 +236,29 @@ function figs = plot_basic_metrics( ...
                         current_type, current_line, def.Field, ME.message);
                 end
             end
+            state_filename = sprintf('%s_%s_StateOccupancy_line_medians_by_age.png', ...
+                sanitize_filename_basic_metrics(current_type), ...
+                sanitize_filename_basic_metrics(current_line));
+            state_out_path = fullfile(line_folder,state_filename);
+            figs.(matlab.lang.makeValidName(current_type)).line.(line_key).StateOccupancy = state_out_path;
+            if exist(state_out_path,'file') ~= 2
+                stateFig = [];
+                try
+                    stateFig = make_state_occupancy_figure( ...
+                        line_records,line_ages,'line',current_type,current_line);
+                    if ~isempty(stateFig)
+                        save_figure_png(stateFig,line_folder,state_filename);
+                    end
+                catch ME
+                    warning('Line StateOccupancy %s | %s: %s', ...
+                        current_type,current_line,ME.message);
+                end
+                if ~isempty(stateFig) && isgraphics(stateFig)
+                    close(stateFig);
+                end
+            else
+                fprintf('Figure already exists, skipped: %s\n',state_out_path);
+            end
         end
     end
     if numel(combined_type_data) > 1
@@ -235,6 +288,25 @@ function figs = plot_basic_metrics( ...
             if ~isempty(figHandle) && isgraphics(figHandle)
                 close(figHandle);
             end
+        end
+        state_filename = 'multi_type_StateOccupancy_comparison.png';
+        state_out_path = fullfile(combined_folder,state_filename);
+        figs.multi_type.StateOccupancy = state_out_path;
+        if exist(state_out_path,'file') ~= 2
+            stateFig = [];
+            try
+                stateFig = make_multi_type_state_occupancy_figure(combined_type_data);
+                if ~isempty(stateFig)
+                    save_figure_png(stateFig,combined_folder,state_filename);
+                end
+            catch ME
+                warning('Multi-type StateOccupancy: %s',ME.message);
+            end
+            if ~isempty(stateFig) && isgraphics(stateFig)
+                close(stateFig);
+            end
+        else
+            fprintf('Figure already exists, skipped: %s\n',state_out_path);
         end
     end
 end
@@ -275,6 +347,7 @@ function figHandle = make_multi_type_metric_figure(type_data,def,legend_table)
         if has_any_metric_values(by_age)
             violin_colors = get_violin_colors_by_age(records,ages,legend_table,current_type,'');
             plot_violin_by_age(ax_left,ages,by_age,violin_colors);
+            plot_seizure_metric_markers(ax_left,records,def.Field);
         else
             text(ax_left,0.5,0.5,'No data','Units','normalized', ...
                 'HorizontalAlignment','center','VerticalAlignment','middle');
@@ -312,6 +385,7 @@ function figHandle = make_multi_type_metric_figure(type_data,def,legend_table)
         end
         h = plot_overlap_continuous_with_std_band( ...
             ax_overlap,all_ages,medians,stds,type_color,current_type);
+        plot_seizure_metric_markers(ax_overlap,records,def.Field);
         if ~isempty(h) && isgraphics(h)
             handles(end+1,1) = h; %#ok<AGROW>
             labels{end+1,1} = current_type; %#ok<AGROW>
@@ -404,6 +478,204 @@ function color = get_type_overlap_color(type_name,idx,nTypes)
     end
 end
 %==========================================================================
+% FIGURE SYNTHETIQUE DES ETATS
+%==========================================================================
+function figHandle = make_state_occupancy_figure(records,ages,order_mode,current_type,current_line)
+    figHandle = [];
+    [mean_occ,median_occ,q25_occ,q75_occ,n_occ] = collect_state_occupancy_by_age(records,ages);
+    if ~any(n_occ > 0)
+        return;
+    end
+    state_colors = [0.85 0.25 0.20; 0.68 0.68 0.68; 0.20 0.45 0.80];
+    state_labels = {'Sustained','Basal','Silent'};
+    figHandle = figure('Color','w', ...
+        'Name',sprintf('%s_StateOccupancy_%s',current_type,order_mode), ...
+        'Units','pixels','Position',[30 60 1650 760]);
+    tl = tiledlayout(figHandle,1,2,'TileSpacing','compact','Padding','compact');
+    if strcmpi(order_mode,'line') && ~isempty(current_line)
+        title(tl,sprintf('%s | %s | State occupancy',current_type,current_line), ...
+            'Interpreter','none','FontWeight','bold','FontSize',16);
+    else
+        title(tl,sprintf('%s | State occupancy',current_type), ...
+            'Interpreter','none','FontWeight','bold','FontSize',16);
+    end
+    ax1 = nexttile(tl,1);
+    hold(ax1,'on');
+    good = n_occ > 0 & all(isfinite(mean_occ),2);
+    if any(good)
+        hBar = bar(ax1,ages(good),mean_occ(good,:),'stacked','BarWidth',0.82);
+        for s = 1:3
+            hBar(s).FaceColor = state_colors(s,:);
+            hBar(s).EdgeColor = 'none';
+            hBar(s).DisplayName = state_labels{s};
+        end
+        ylim(ax1,[0 1.08]);
+        plot_seizure_age_markers(ax1,records,1.035);
+        legend(ax1,hBar,state_labels,'Location','best','Interpreter','none');
+    else
+        text(ax1,0.5,0.5,'No state occupancy data','Units','normalized', ...
+            'HorizontalAlignment','center','VerticalAlignment','middle');
+    end
+    format_age_axis(ax1,ages);
+    xlabel(ax1,'Age');
+    ylabel(ax1,'Fraction of valid time');
+    title(ax1,'Mean state composition','FontWeight','bold');
+    grid(ax1,'off');
+    ax2 = nexttile(tl,2);
+    hold(ax2,'on');
+    handles = gobjects(0,1);
+    for s = 1:3
+        x = ages(:);
+        y = median_occ(:,s);
+        q1 = q25_occ(:,s);
+        q3 = q75_occ(:,s);
+        valid = isfinite(x) & isfinite(y);
+        if ~any(valid)
+            continue;
+        end
+        xx = x(valid);
+        yy = y(valid);
+        qq1 = q1(valid);
+        qq3 = q3(valid);
+        good_band = isfinite(qq1) & isfinite(qq3);
+        if nnz(good_band) >= 2
+            xb = xx(good_band);
+            lo = qq1(good_band);
+            hi = qq3(good_band);
+            patch(ax2,[xb; flipud(xb)],[hi; flipud(lo)],state_colors(s,:), ...
+                'FaceAlpha',0.12,'EdgeColor','none','HandleVisibility','off');
+        end
+        h = plot(ax2,xx,yy,'-o','Color',state_colors(s,:), ...
+            'MarkerEdgeColor',state_colors(s,:),'MarkerFaceColor','w', ...
+            'LineWidth',2,'MarkerSize',6,'DisplayName',state_labels{s});
+        plot_state_seizure_markers(ax2,records,s);
+        handles(end+1,1) = h; %#ok<AGROW>
+    end
+    ylim(ax2,[0 1]);
+    format_age_axis(ax2,ages);
+    xlabel(ax2,'Age');
+    ylabel(ax2,'Fraction of valid time');
+    title(ax2,'Median state occupancy + IQR','FontWeight','bold');
+    if ~isempty(handles)
+        legend(ax2,handles,'Location','best','Interpreter','none');
+    end
+    grid(ax2,'off');
+end
+function figHandle = make_multi_type_state_occupancy_figure(type_data)
+    figHandle = [];
+    if isempty(type_data)
+        return;
+    end
+    all_ages = [];
+    for i = 1:numel(type_data)
+        all_ages = [all_ages; type_data(i).Ages(:)]; %#ok<AGROW>
+    end
+    all_ages = unique(all_ages(isfinite(all_ages)),'sorted');
+    if isempty(all_ages)
+        return;
+    end
+    figHandle = figure('Color','w', ...
+        'Name','multi_type_StateOccupancy_comparison', ...
+        'Units','pixels','Position',[20 60 1800 620]);
+    tl = tiledlayout(figHandle,1,3,'TileSpacing','compact','Padding','compact');
+    title(tl,'State occupancy - comparison between types', ...
+        'Interpreter','none','FontWeight','bold','FontSize',16);
+    state_fields = {'Sustained','Basal','Silent'};
+    state_idx = [1 2 3];
+    for s = 1:3
+        ax = nexttile(tl,s);
+        hold(ax,'on');
+        handles = gobjects(0,1);
+        labels = cell(0,1);
+        for i = 1:numel(type_data)
+            [~,median_occ,q25_occ,q75_occ,n_occ] = ...
+                collect_state_occupancy_by_age(type_data(i).Records,all_ages);
+            y = median_occ(:,state_idx(s));
+            q1 = q25_occ(:,state_idx(s));
+            q3 = q75_occ(:,state_idx(s));
+            valid = n_occ > 0 & isfinite(y);
+            if ~any(valid)
+                continue;
+            end
+            xx = all_ages(valid);
+            yy = y(valid);
+            qq1 = q1(valid);
+            qq3 = q3(valid);
+            c = get_type_overlap_color(type_data(i).Name,i,numel(type_data));
+            good_band = isfinite(qq1) & isfinite(qq3);
+            if nnz(good_band) >= 2
+                xb = xx(good_band);
+                lo = qq1(good_band);
+                hi = qq3(good_band);
+                patch(ax,[xb; flipud(xb)],[hi; flipud(lo)],c, ...
+                    'FaceAlpha',0.10,'EdgeColor','none','HandleVisibility','off');
+            end
+            h = plot(ax,xx,yy,'-o','Color',c,'MarkerEdgeColor',c, ...
+                'MarkerFaceColor','w','LineWidth',2,'MarkerSize',6, ...
+                'DisplayName',char(string(type_data(i).Name)));
+            plot_state_seizure_markers(ax,type_data(i).Records,state_idx(s));
+            handles(end+1,1) = h; %#ok<AGROW>
+            labels{end+1,1} = char(string(type_data(i).Name)); %#ok<AGROW>
+        end
+        ylim(ax,[0 1]);
+        format_age_axis(ax,all_ages);
+        xlabel(ax,'Age');
+        ylabel(ax,'Fraction of valid time');
+        title(ax,state_fields{s},'FontWeight','bold');
+        grid(ax,'off');
+        if ~isempty(handles)
+            [~,ia] = unique(labels,'stable');
+            legend(ax,handles(ia),labels(ia),'Location','best','Interpreter','none');
+        end
+    end
+end
+function [mean_occ,median_occ,q25_occ,q75_occ,n_occ] = collect_state_occupancy_by_age(records,ages)
+    nAges = numel(ages);
+    mean_occ = nan(nAges,3);
+    median_occ = nan(nAges,3);
+    q25_occ = nan(nAges,3);
+    q75_occ = nan(nAges,3);
+    n_occ = zeros(nAges,1);
+    for a = 1:nAges
+        age_records = records([records.AgeValue] == ages(a));
+        rows = zeros(0,3);
+        for r = 1:numel(age_records)
+            sustained = flatten_metric_values(age_records(r).MeanSustainedTimeFraction);
+            basal = flatten_metric_values(age_records(r).MeanBasalTimeFraction);
+            silent = flatten_metric_values(age_records(r).MeanSilentTimeFraction);
+            n = min([numel(sustained),numel(basal),numel(silent)]);
+            if n < 1
+                continue;
+            end
+            current = [sustained(1:n),basal(1:n),silent(1:n)];
+            valid = all(isfinite(current),2);
+            current = current(valid,:);
+            if isempty(current)
+                continue;
+            end
+            totals = sum(current,2);
+            valid = isfinite(totals) & totals > 0;
+            current = current(valid,:);
+            totals = totals(valid);
+            if isempty(current)
+                continue;
+            end
+            current = current ./ totals;
+            rows = [rows; current]; %#ok<AGROW>
+        end
+        if isempty(rows)
+            continue;
+        end
+        n_occ(a) = size(rows,1);
+        mean_occ(a,:) = mean(rows,1,'omitnan');
+        median_occ(a,:) = median(rows,1,'omitnan');
+        for s = 1:3
+            q25_occ(a,s) = local_percentile(rows(:,s),25);
+            q75_occ(a,s) = local_percentile(rows(:,s),75);
+        end
+    end
+end
+%==========================================================================
 % FIGURE UNE METRIQUE
 %==========================================================================
 function figHandle = make_metric_figure(records, ages, def, order_mode, ...
@@ -437,6 +709,7 @@ function figHandle = make_metric_figure(records, ages, def, order_mode, ...
     hold(ax1,'on');
     violin_colors = get_violin_colors_by_age(records,ages,legend_table,current_type,current_line);
     plot_violin_by_age(ax1,ages,by_age,violin_colors);
+    plot_seizure_metric_markers(ax1,records,def.Field);
     format_custom_age_axis(ax1,ages(:),cellstr(compose('P%g',ages(:))));
     title(ax1,'Distribution de toutes les valeurs par age','FontWeight','bold');
     ylabel(ax1,def.Unit,'Interpreter','none','FontWeight','bold');
@@ -487,13 +760,22 @@ function records = collect_basic_metric_records(animals)
         'Line', '', ...
         'Animal', '', ...
         'Date', '', ...
+        'RecordingName', '', ...
+        'HadSeizure', false, ...
         'AgeRaw', [], ...
         'AgeValue', NaN, ...
         'Frequency', [], ...
         'Correlation', [], ...
         'Coupling', [], ...
-        'BurstCellProportion', [], ...
-        'MeanBurstsPerCell', [], ...
+        'SustainedCellProportion', [], ...
+        'MeanSustainedPeriodsPerCell', [], ...
+        'MeanSustainedFrequency', [], ...
+        'MeanSustainedTimeFraction', [], ...
+        'SilentCellProportion', [], ...
+        'MeanSilentPeriodsPerCell', [], ...
+        'MeanSilenceDuration', [], ...
+        'MeanSilentTimeFraction', [], ...
+        'MeanBasalTimeFraction', [], ...
         'SCEParticipationFrequency', [], ...
         'MotionModulationIndex', [], ...
         'MotionModulatedFraction', []);
@@ -536,6 +818,9 @@ function records = collect_basic_metric_records(animals)
             rec.Line = line_name;
             rec.Animal = animal_name;
             rec.Date = value_to_text(get_record_value(current_dates,m));
+            rec.RecordingName = get_recording_tseries_name(animal_struct,m);
+            rec.HadSeizure = is_known_seizure_recording( ...
+                rec.Line,rec.Animal,rec.Date,rec.RecordingName);
             rec.AgeRaw = get_record_value(current_ages,m);
             rec.AgeValue = parse_one_age(rec.AgeRaw);
             rec.Frequency = get_nested_record_value(current_results, ...
@@ -544,10 +829,24 @@ function records = collect_basic_metric_records(animals)
                 {'gcamp_plane','correlations','max_corr_gcamp_gcamp_by_plane'}, m, nRec);
             rec.Coupling = get_nested_record_value(current_results, ...
                 {'gcamp_plane','correlations','coupling_gcamp_gcamp_by_plane'}, m, nRec);
-            rec.BurstCellProportion = get_nested_record_value(current_results, ...
-                {'gcamp_plane','activity','BurstCellProportion'}, m, nRec);
-            rec.MeanBurstsPerCell = get_nested_record_value(current_results, ...
-                {'gcamp_plane','activity','MeanBurstsPerCell'}, m, nRec);
+            rec.SustainedCellProportion = get_nested_record_value(current_results, ...
+                {'gcamp_plane','activity','SustainedCellProportion'}, m, nRec);
+            rec.MeanSustainedPeriodsPerCell = get_nested_record_value(current_results, ...
+                {'gcamp_plane','activity','MeanSustainedPeriodsPerCell'}, m, nRec);
+            rec.MeanSustainedFrequency = get_nested_record_value(current_results, ...
+                {'gcamp_plane','activity','MeanSustainedFrequency'}, m, nRec);
+            rec.MeanSustainedTimeFraction = get_nested_record_value(current_results, ...
+                {'gcamp_plane','activity','MeanSustainedTimeFraction'}, m, nRec);
+            rec.SilentCellProportion = get_nested_record_value(current_results, ...
+                {'gcamp_plane','activity','SilentCellProportion'}, m, nRec);
+            rec.MeanSilentPeriodsPerCell = get_nested_record_value(current_results, ...
+                {'gcamp_plane','activity','MeanSilentPeriodsPerCell'}, m, nRec);
+            rec.MeanSilenceDuration = get_nested_record_value(current_results, ...
+                {'gcamp_plane','activity','MeanSilenceDuration'}, m, nRec);
+            rec.MeanSilentTimeFraction = get_nested_record_value(current_results, ...
+                {'gcamp_plane','activity','MeanSilentTimeFraction'}, m, nRec);
+            rec.MeanBasalTimeFraction = get_nested_record_value(current_results, ...
+                {'gcamp_plane','activity','MeanBasalTimeFraction'}, m, nRec);
             rec.SCEParticipationFrequency = get_nested_record_value(current_results, ...
                 {'gcamp_plane','SCEs','FrequencyPerCell'}, m, nRec);
             rec.MotionModulationIndex = get_nested_record_value(current_results, ...
@@ -559,34 +858,204 @@ function records = collect_basic_metric_records(animals)
     end
 end
 %==========================================================================
+% RECORDINGS AVEC CRISE EPILEPTIQUE
+%==========================================================================
+function recording_name = get_recording_tseries_name(animal_struct,m)
+    recording_name = '';
+    if ~isstruct(animal_struct) || ~isfield(animal_struct,'paths') || ...
+            ~isstruct(animal_struct.paths)
+        return;
+    end
+    candidate_fields = {'gcamp_root','gcamp_output','suite2p'};
+    for i = 1:numel(candidate_fields)
+        fn = candidate_fields{i};
+        if ~isfield(animal_struct.paths,fn) || isempty(animal_struct.paths.(fn))
+            continue;
+        end
+        current_path = get_record_value(animal_struct.paths.(fn),m);
+        current_path = value_to_text(current_path);
+        if isempty(current_path)
+            continue;
+        end
+        token = regexp(current_path,'TSeries-[^\\/]+','match','once');
+        if ~isempty(token)
+            recording_name = token;
+            return;
+        end
+    end
+end
+function tf = is_known_seizure_recording(line_name,animal_name,date_name,recording_name)
+    tf = false;
+    if isempty(recording_name)
+        return;
+    end
+    catalog = seizure_recording_catalog();
+    line_name = lower(strtrim(char(string(line_name))));
+    animal_name = strtrim(char(string(animal_name)));
+    recording_name = lower(strtrim(char(string(recording_name))));
+    date_id = normalize_date_id(date_name);
+    for i = 1:numel(catalog)
+        same_line = strcmp(line_name,lower(catalog(i).Line));
+        same_animal = strcmp(animal_name,catalog(i).Animal);
+        same_recording = strcmp(recording_name,lower(catalog(i).TSeries));
+        if ~(same_line && same_animal && same_recording)
+            continue;
+        end
+        expected_date_id = normalize_date_id(catalog(i).Date);
+        if isempty(date_id) || isempty(expected_date_id) || strcmp(date_id,expected_date_id)
+            tf = true;
+            return;
+        end
+    end
+end
+function catalog = seizure_recording_catalog()
+    catalog = struct( ...
+        'Line',{'mtor31','mtor46','mtor46'}, ...
+        'Animal',{'1992','2469','2472'}, ...
+        'Date',{'11/12/2025','03/06/2026','23/06/2026'}, ...
+        'TSeries',{ ...
+            'TSeries-12112025-1142-gcamp-001', ...
+            'TSeries-06032026-1419-gcamp-001', ...
+            'TSeries-06232026-0915-gcamp-001'});
+end
+function date_id = normalize_date_id(date_value)
+    date_id = '';
+    txt = value_to_text(date_value);
+    if isempty(txt)
+        return;
+    end
+    digits_only = regexprep(txt,'[^0-9]','');
+    if numel(digits_only) >= 8
+        date_id = digits_only(1:8);
+    end
+end
+function plot_seizure_metric_markers(ax,records,field_name)
+    if isempty(records) || ~isfield(records,'HadSeizure')
+        return;
+    end
+    for r = 1:numel(records)
+        if ~logical(records(r).HadSeizure) || ~isfinite(records(r).AgeValue)
+            continue;
+        end
+        v = flatten_metric_values(records(r).(field_name));
+        v = v(isfinite(v));
+        if isempty(v)
+            continue;
+        end
+        y = median(v,'omitnan');
+        if ~isfinite(y)
+            continue;
+        end
+        plot(ax,records(r).AgeValue,y,'*', ...
+            'Color',[0.90 0.00 0.00], ...
+            'MarkerSize',11, ...
+            'LineWidth',1.8, ...
+            'HandleVisibility','off');
+    end
+end
+function plot_seizure_age_markers(ax,records,y_value)
+    if isempty(records) || ~isfield(records,'HadSeizure') || ~isfinite(y_value)
+        return;
+    end
+    seizure_ages = [];
+    for r = 1:numel(records)
+        if logical(records(r).HadSeizure) && isfinite(records(r).AgeValue)
+            seizure_ages(end+1,1) = records(r).AgeValue; %#ok<AGROW>
+        end
+    end
+    if isempty(seizure_ages)
+        return;
+    end
+    seizure_ages = unique(seizure_ages,'stable');
+    plot(ax,seizure_ages,repmat(y_value,size(seizure_ages)),'*', ...
+        'Color',[0.90 0.00 0.00], ...
+        'MarkerSize',11, ...
+        'LineWidth',1.8, ...
+        'HandleVisibility','off');
+end
+function plot_state_seizure_markers(ax,records,state_index)
+    if isempty(records) || ~isfield(records,'HadSeizure') || ~ismember(state_index,1:3)
+        return;
+    end
+    state_fields = {'MeanSustainedTimeFraction','MeanBasalTimeFraction','MeanSilentTimeFraction'};
+    for r = 1:numel(records)
+        if ~logical(records(r).HadSeizure) || ~isfinite(records(r).AgeValue)
+            continue;
+        end
+        values = cell(1,3);
+        for s = 1:3
+            values{s} = flatten_metric_values(records(r).(state_fields{s}));
+        end
+        n = min(cellfun(@numel,values));
+        if n < 1
+            continue;
+        end
+        current = [values{1}(1:n),values{2}(1:n),values{3}(1:n)];
+        current = current(all(isfinite(current),2),:);
+        if isempty(current)
+            continue;
+        end
+        totals = sum(current,2);
+        valid = isfinite(totals) & totals > 0;
+        current = current(valid,:);
+        totals = totals(valid);
+        if isempty(current)
+            continue;
+        end
+        current = current ./ totals;
+        y = median(current(:,state_index),'omitnan');
+        if ~isfinite(y)
+            continue;
+        end
+        plot(ax,records(r).AgeValue,y,'*', ...
+            'Color',[0.90 0.00 0.00], ...
+            'MarkerSize',11, ...
+            'LineWidth',1.8, ...
+            'HandleVisibility','off');
+    end
+end
+%==========================================================================
 % DEFINITIONS DES METRIQUES GCaMP
 %==========================================================================
 function defs = gcamp_metric_definitions()
-   defs = struct( ...
-       'Field', { ...
-           'Frequency', 'Correlation', 'Coupling', ...
-           'BurstCellProportion', 'MeanBurstsPerCell', ...
-           'SCEParticipationFrequency', ...
-           'MotionModulationIndex', ...
-           'MotionModulatedFraction'}, ...
-       'Name', { ...
-           'Activity frequency', ...
-           'Maximum pairwise Pearson correlation', ...
-           'Coupling to population mean (max |r|, +/- 0.5 s)', ...
-           'Cells with >= 1 burst', ...
-           'Mean bursts per cell', ...
-           'SCE participation frequency', ...
-           'Motion modulation index', ...
-           'Fraction of locomotion-modulated neurons (MMI > 0)'}, ...
-       'Unit', { ...
-           'events / min / cell', ...
-           'Pearson r', ...
-           'max |Pearson r|', ...
-           'proportion', ...
-           'bursts / cell', ...
-           'SCE participations / min / cell', ...
-           '(f_active - f_inactive) / (f_active + f_inactive)', ...
-           'fraction'});
+    defs = struct( ...
+        'Field', { ...
+            'Frequency', 'Correlation', 'Coupling', ...
+            'SustainedCellProportion', ...
+            'MeanSustainedPeriodsPerCell', ...
+            'MeanSustainedFrequency', ...
+            'SilentCellProportion', ...
+            'MeanSilentPeriodsPerCell', ...
+            'MeanSilenceDuration', ...
+            'SCEParticipationFrequency', ...
+            'MotionModulationIndex', ...
+            'MotionModulatedFraction'}, ...
+        'Name', { ...
+            'Activity frequency', ...
+            'Maximum pairwise Pearson correlation', ...
+            'Coupling to population mean (max |r|, +/- 0.5 s)', ...
+            'Cells with >= 1 sustained period', ...
+            'Mean sustained periods per cell', ...
+            'Mean sustained-state frequency', ...
+            'Cells with >= 1 silent period', ...
+            'Mean silent periods per cell', ...
+            'Mean silence duration', ...
+            'SCE participation frequency', ...
+            'Motion modulation index', ...
+            'Fraction of locomotion-modulated neurons (MMI > 0)'}, ...
+        'Unit', { ...
+            'events / min / cell', ...
+            'Pearson r', ...
+            'max |Pearson r|', ...
+            'proportion', ...
+            'periods / cell', ...
+            'Hz', ...
+            'proportion', ...
+            'periods / cell', ...
+            's', ...
+            'SCE participations / min / cell', ...
+            '(f_active - f_inactive) / (f_active + f_inactive)', ...
+            'fraction'});
 end
 %==========================================================================
 % PAR AGE
@@ -650,7 +1119,10 @@ function animal_stats = collect_individual_animal_stats(records, ages, field_nam
         'color',[0.4 0.4 0.4], ...
         'ages',ages(:), ...
         'medians',nan(numel(ages),1), ...
-        'stds',nan(numel(ages),1)), numel(unique_keys),1);
+        'fit_medians',nan(numel(ages),1), ...
+        'stds',nan(numel(ages),1), ...
+        'seizure_ages',zeros(0,1), ...
+        'seizure_medians',zeros(0,1)), numel(unique_keys),1);
     for i = 1:numel(unique_keys)
         idx_this = find(animal_keys == unique_keys(i));
         if isempty(idx_this)
@@ -682,6 +1154,7 @@ function animal_stats = collect_individual_animal_stats(records, ages, field_nam
         stats.color = color;
         for a = 1:numel(ages)
             vals = [];
+            fit_vals = [];
             for r = 1:numel(recs)
                 if recs(r).AgeValue ~= ages(a)
                     continue;
@@ -690,9 +1163,20 @@ function animal_stats = collect_individual_animal_stats(records, ages, field_nam
                 if isempty(v)
                     continue;
                 end
+                v = v(isfinite(v));
+                if isempty(v)
+                    continue;
+                end
                 vals = [vals; v(:)]; %#ok<AGROW>
+                if isfield(recs(r),'HadSeizure') && logical(recs(r).HadSeizure)
+                    stats.seizure_ages(end+1,1) = ages(a); %#ok<AGROW>
+                    stats.seizure_medians(end+1,1) = median(v,'omitnan'); %#ok<AGROW>
+                else
+                    fit_vals = [fit_vals; v(:)]; %#ok<AGROW>
+                end
             end
             vals = vals(isfinite(vals));
+            fit_vals = fit_vals(isfinite(fit_vals));
             if ~isempty(vals)
                 stats.medians(a) = median(vals, 'omitnan');
                 if numel(vals) >= 2
@@ -700,6 +1184,9 @@ function animal_stats = collect_individual_animal_stats(records, ages, field_nam
                 else
                     stats.stds(a) = 0;
                 end
+            end
+            if ~isempty(fit_vals)
+                stats.fit_medians(a) = median(fit_vals,'omitnan');
             end
         end
         animal_stats(i) = stats;
@@ -900,7 +1387,11 @@ function h = plot_population_moving_average(ax,animal_stats,window_days)
     all_ages = [];
     for i = 1:numel(animal_stats)
         x = double(animal_stats(i).ages(:));
-        y = double(animal_stats(i).medians(:));
+        if isfield(animal_stats(i),'fit_medians')
+            y = double(animal_stats(i).fit_medians(:));
+        else
+            y = double(animal_stats(i).medians(:));
+        end
         good = isfinite(x) & isfinite(y);
         all_ages = [all_ages; x(good)]; %#ok<AGROW>
     end
@@ -914,7 +1405,11 @@ function h = plot_population_moving_average(ax,animal_stats,window_days)
         per_animal = nan(numel(animal_stats),1);
         for i = 1:numel(animal_stats)
             x = double(animal_stats(i).ages(:));
-            y = double(animal_stats(i).medians(:));
+            if isfield(animal_stats(i),'fit_medians')
+                y = double(animal_stats(i).fit_medians(:));
+            else
+                y = double(animal_stats(i).medians(:));
+            end
             use = isfinite(x) & isfinite(y) & abs(x-x_grid(k)) <= half_window;
             if any(use)
                 per_animal(i) = mean(y(use),'omitnan');
@@ -992,6 +1487,20 @@ function plot_individual_animal_medians(ax, animal_stats, ages, order_mode)
             'DisplayName', stats.legend_label);
         handles(end+1,1) = h; %#ok<AGROW>
         labels{end+1,1} = stats.legend_label; %#ok<AGROW>
+        if isfield(stats,'seizure_ages') && isfield(stats,'seizure_medians') && ...
+                ~isempty(stats.seizure_ages) && ~isempty(stats.seizure_medians)
+            nSeizure = min(numel(stats.seizure_ages),numel(stats.seizure_medians));
+            sx = double(stats.seizure_ages(1:nSeizure));
+            sy = double(stats.seizure_medians(1:nSeizure));
+            validSeizure = isfinite(sx) & isfinite(sy);
+            if any(validSeizure)
+                plot(ax,sx(validSeizure),sy(validSeizure),'*', ...
+                    'Color',[0.90 0.00 0.00], ...
+                    'MarkerSize',11, ...
+                    'LineWidth',1.8, ...
+                    'HandleVisibility','off');
+            end
+        end
     end
     if isempty(handles)
         text(ax,0.5,0.5,'No individual data', ...
@@ -1274,8 +1783,15 @@ function nRec = infer_nrec_from_current_results(results_analysis)
         {'gcamp_plane','activity','FrequencyPerCell'}, ...
         {'gcamp_plane','correlations','max_corr_gcamp_gcamp_by_plane'}, ...
         {'gcamp_plane','correlations','coupling_gcamp_gcamp_by_plane'}, ...
-        {'gcamp_plane','activity','BurstCellProportion'}, ...
-        {'gcamp_plane','activity','MeanBurstsPerCell'}, ...
+        {'gcamp_plane','activity','SustainedCellProportion'}, ...
+        {'gcamp_plane','activity','MeanSustainedPeriodsPerCell'}, ...
+        {'gcamp_plane','activity','MeanSustainedFrequency'}, ...
+        {'gcamp_plane','activity','MeanSustainedTimeFraction'}, ...
+        {'gcamp_plane','activity','SilentCellProportion'}, ...
+        {'gcamp_plane','activity','MeanSilentPeriodsPerCell'}, ...
+        {'gcamp_plane','activity','MeanSilenceDuration'}, ...
+        {'gcamp_plane','activity','MeanSilentTimeFraction'}, ...
+        {'gcamp_plane','activity','MeanBasalTimeFraction'}, ...
         {'gcamp_plane','activity','MotionModulationIndex'}, ...
         {'gcamp_plane','activity','MotionModulatedFraction'}, ...
         {'gcamp_plane','SCEs','FrequencyPerCell'} ...
@@ -1362,7 +1878,7 @@ function age_value = parse_one_age(age_raw)
         return;
     end
     if isstring(age_raw) || ischar(age_raw)
-        tok = regexp(char(age_raw), '\d+(\.\d+)?', 'match', 'once');
+        tok = regexp(char(age_raw), '\d+(\\.\d+)?', 'match', 'once');
         if ~isempty(tok)
             age_value = str2double(tok);
         end
@@ -1432,7 +1948,7 @@ end
 %==========================================================================
 function safe_name = sanitize_filename_basic_metrics(input_name)
     safe_name = char(string(input_name));
-    safe_name = regexprep(safe_name, '[<>:"/\\|?*]', '_');
+    safe_name = regexprep(safe_name, '[<>:"/\\\\|?*]', '_');
     safe_name = strrep(safe_name, ' ', '_');
 end
 %==========================================================================

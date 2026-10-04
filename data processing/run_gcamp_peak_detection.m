@@ -50,9 +50,15 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
     %
     % Nouvelle structure : une ligne par plan.
     % Colonnes specifiques aux plans :
-    %   Plane            : 0, 1, 2, ...
-    %   recording_keep   : NaN, 0 ou 1
-    %   comment_saved    : string
+    %   Plane                    : 0, 1, 2, ...
+    %   recording_keep           : NaN, 0 ou 1
+    %   comment_saved            : commentaire de detection
+    %   Comment_Frequency        : commentaire figure Frequency
+    %   Comment_Correlations     : commentaire figure Correlations
+    %   Comment_States           : commentaire figure States
+    %   Comment_MotionModulation : commentaire figure Motion modulation
+    %   Comment_SCEs             : commentaire figure SCEs
+    %   Comment_Clusters         : commentaire figure Clusters
     % ==========================================================
     if istable(recap_all_animal)
         recap_all_animal = ...
@@ -1458,6 +1464,12 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
             end
             data.recording_keep_group{m}{p} = recording_keep_saved;
             % ==================================================
+            % Commentaires déjà enregistrés pour les figures métriques
+            % du plan courant. Ils restent stockés uniquement dans recap.
+            % ==================================================
+            metric_comments_saved = get_recap_metric_comments_for_plane( ...
+                recap_all_animal,recap_row_m,p-1);
+            % ==================================================
             % Contexte pour le calcul des métriques depuis le tuner
             % ==================================================
             metrics_context = ...
@@ -1488,7 +1500,9 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                 isort1_plane, ...
                 isort2_plane, ...
                 Sm_plane, ...
-                isort_motion_plane ...
+                isort_motion_plane, ...
+                metric_comments_out, ...
+                metric_comments_modified ...
             ] = ...
                 peak_detection_tuner( ...
                     current_type, ...
@@ -1542,7 +1556,15 @@ function [data, has_new_saved, modified_planes, recap_all_animal] = run_gcamp_pe
                     recap_comment_m, ...
                     clear_outputs_requested, ...
                     isort_motion_saved, ...
-                    metrics_context);
+                    metrics_context, ...
+                    metric_comments_saved);
+            % ==================================================
+            % Sauvegarde des commentaires des figures complémentaires
+            % dans la ligne du plan courant du recap.
+            % ==================================================
+            recap_all_animal = update_recap_metric_comments_for_plane( ...
+                recap_all_animal,recap_row_m,p-1, ...
+                metric_comments_out,metric_comments_modified);
             % ==================================================
             % selected_signal = display / viewer information only
             %
@@ -4206,6 +4228,24 @@ function recap = initialize_recap_scalar_columns(recap)
     else
         recap.comment_saved = recap.comment_saved(:);
     end
+    metric_columns = recap_metric_comment_columns();
+    for k = 1:numel(metric_columns)
+        fieldName = metric_columns{k};
+        if ~ismember(fieldName,recap.Properties.VariableNames)
+            recap.(fieldName) = strings(nRows,1);
+        elseif ~isstring(recap.(fieldName)) || ...
+                ~isvector(recap.(fieldName))
+            error( ...
+                'run_gcamp_peak_detection:InvalidRecapMetricComment', ...
+                '%s doit etre une colonne string scalaire par ligne.', ...
+                fieldName);
+        else
+            recap.(fieldName) = recap.(fieldName)(:);
+        end
+    end
+    % Ordre lisible dans le recap : commentaire général puis une colonne
+    % par métrique. Les colonnes techniques restent ensuite inchangées.
+    recap = movevars(recap,metric_columns,'After','Comment');
 end
 function [recap,row_idx] = ensure_recap_recording_plane_rows( ...
         recap,date_value,tseries_value,nPlanes)
@@ -4261,6 +4301,10 @@ function [recap,row_idx] = ensure_recap_recording_plane_rows( ...
     new_block.Plane = expected_planes;
     new_block.recording_keep = nan(nPlanes,1);
     new_block.comment_saved = strings(nPlanes,1);
+    metric_columns = recap_metric_comment_columns();
+    for k = 1:numel(metric_columns)
+        new_block.(metric_columns{k}) = strings(nPlanes,1);
+    end
     [recap,row_idx] = replace_recap_recording_rows( ...
         recap,old_rows,new_block);
 end
@@ -4479,6 +4523,91 @@ function value = recap_comment_to_scalar_string_run(value)
         value = "";
     end
 end
+% =========================================================
+% COMMENTAIRES DES FIGURES COMPLEMENTAIRES DANS LE RECAP
+% =========================================================
+function columns = recap_metric_comment_columns()
+    columns = { ...
+        'Comment_Frequency', ...
+        'Comment_Correlations', ...
+        'Comment_States', ...
+        'Comment_MotionModulation', ...
+        'Comment_SCEs', ...
+        'Comment_Clusters'};
+end
+
+function mapping = recap_metric_comment_mapping()
+    mapping = { ...
+        'frequency',         'Comment_Frequency'; ...
+        'pairwise',          'Comment_Correlations'; ...
+        'states',            'Comment_States'; ...
+        'motion_modulation', 'Comment_MotionModulation'; ...
+        'sce',               'Comment_SCEs'; ...
+        'clusters',          'Comment_Clusters'};
+end
+
+function comments = empty_recap_metric_comments()
+    mapping = recap_metric_comment_mapping();
+    comments = struct();
+    for k = 1:size(mapping,1)
+        comments.(mapping{k,1}) = '';
+    end
+end
+
+function comments = get_recap_metric_comments_for_plane( ...
+        recap,row_idx,plane_number)
+    comments = empty_recap_metric_comments();
+    if ~istable(recap) || isempty(row_idx)
+        return;
+    end
+    recap = initialize_recap_scalar_columns(recap);
+    local_idx = row_idx(recap.Plane(row_idx)==plane_number);
+    if numel(local_idx) ~= 1
+        return;
+    end
+    target_row = local_idx(1);
+    mapping = recap_metric_comment_mapping();
+    for k = 1:size(mapping,1)
+        fieldName = mapping{k,1};
+        columnName = mapping{k,2};
+        value = recap.(columnName)(target_row);
+        if ismissing(value)
+            value = "";
+        end
+        comments.(fieldName) = char(value);
+    end
+end
+
+function recap = update_recap_metric_comments_for_plane( ...
+        recap,row_idx,plane_number,comments,modified)
+    if ~istable(recap) || isempty(row_idx) || ...
+            ~isstruct(comments) || ~isstruct(modified)
+        return;
+    end
+    recap = initialize_recap_scalar_columns(recap);
+    local_idx = row_idx(recap.Plane(row_idx)==plane_number);
+    if numel(local_idx) ~= 1
+        return;
+    end
+    target_row = local_idx(1);
+    mapping = recap_metric_comment_mapping();
+    for k = 1:size(mapping,1)
+        fieldName = mapping{k,1};
+        columnName = mapping{k,2};
+        if ~isfield(modified,fieldName) || ...
+                isempty(modified.(fieldName)) || ...
+                ~logical(modified.(fieldName)(1))
+            continue;
+        end
+        value = '';
+        if isfield(comments,fieldName)
+            value = comments.(fieldName);
+        end
+        recap.(columnName)(target_row) = ...
+            recap_comment_to_scalar_string_run(value);
+    end
+end
+
 function name = get_tseries_basename(value)
     name = '';
     while iscell(value)

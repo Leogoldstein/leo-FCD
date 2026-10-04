@@ -3,7 +3,8 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
           has_new_outputs, selected_signal, ...
           selection_summary, ...
           comment_modified, recording_keep_out, recording_keep_modified, ...
-          isort1_plane, isort2_plane, Sm_plane, isort_motion_plane] = ...
+          isort1_plane, isort2_plane, Sm_plane, isort_motion_plane, ...
+          metric_comments_out, metric_comments_modified] = ...
     peak_detection_tuner( ...
         type, ...
         line, ...
@@ -56,7 +57,8 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         recap_comment_saved, ...
         auto_confirm_after_processing, ...
         isort_motion_saved, ...
-        metrics_context)
+        metrics_context, ...
+        metric_comments_saved)
     %==============================================================
     % Options
     %==============================================================
@@ -115,6 +117,12 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     if nargin < 52 || isempty(metrics_context) || ~isstruct(metrics_context)
         metrics_context = struct();
     end
+    if nargin < 53
+        metric_comments_saved = struct();
+    end
+    metric_comments_saved = normalize_metric_comments(metric_comments_saved);
+    metric_comments_out = metric_comments_saved;
+    metric_comments_modified = default_metric_comment_flags();
     % The tuner always works with full-length signals and returns full
     % outputs; the caller saves them before cropping its returned data.
     include_stims = logical(include_stims(1));
@@ -407,6 +415,8 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         electroporated_indices);
     setappdata(fig, 'viewer_mode', viewer_mode);
     setappdata(fig, 'metrics_context', metrics_context);
+    setappdata(fig, 'metric_comments', metric_comments_saved);
+    setappdata(fig, 'metric_comments_modified', default_metric_comment_flags());
     setappdata(fig, 'synchronous_frames', synchronous_frames);
     setappdata(fig, 'last_frequency_metrics', struct());
     setappdata(fig, 'last_state_metrics', struct());
@@ -2059,6 +2069,23 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         uiwait(fig);
     end
     %==============================================================
+    % COMMENTAIRES DES FIGURES COMPLEMENTAIRES
+    %
+    % Si une figure est encore ouverte au moment de fermer/confirmer le
+    % tuner, recuperer le texte courant meme sans clic explicite sur Save.
+    %==============================================================
+    if ishghandle(fig)
+        commit_open_metric_comment(fig);
+        if isappdata(fig,'metric_comments')
+            metric_comments_out = normalize_metric_comments( ...
+                getappdata(fig,'metric_comments'));
+        end
+        if isappdata(fig,'metric_comments_modified')
+            metric_comments_modified = normalize_metric_comment_flags( ...
+                getappdata(fig,'metric_comments_modified'));
+        end
+    end
+    %==============================================================
     % MODIFICATION DU COMMENTAIRE
     %
     % Indépendante de selection_modified.
@@ -2199,6 +2226,12 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
             ~isequal(getappdata(fig,'recording_keep_initial'),recording_keep_out);
     else
         recording_keep_modified = false;
+    end
+    if ishghandle(fig) && isappdata(fig,'metrics_results_figure')
+        hMetrics = getappdata(fig,'metrics_results_figure');
+        if ~isempty(hMetrics) && isgraphics(hMetrics,'figure')
+            close_tuner_metrics_figure(fig,hMetrics);
+        end
     end
     close_full_movie_popup(fig,[]);
     close_roi_movie_reader(fig);
@@ -11712,6 +11745,127 @@ function set_secondary_figure_always_on_top(hFig,tf)
     end
 end
 
+function comments = normalize_metric_comments(value)
+    fields = metric_comment_fields();
+    comments = struct();
+    for k = 1:numel(fields)
+        comments.(fields{k}) = '';
+    end
+    if ~isstruct(value) || isempty(value)
+        return;
+    end
+    for k = 1:numel(fields)
+        fieldName = fields{k};
+        if isfield(value,fieldName)
+            comments.(fieldName) = metric_comment_to_char(value.(fieldName));
+        end
+    end
+end
+
+function flags = default_metric_comment_flags()
+    fields = metric_comment_fields();
+    flags = struct();
+    for k = 1:numel(fields)
+        flags.(fields{k}) = false;
+    end
+end
+
+function flags = normalize_metric_comment_flags(value)
+    flags = default_metric_comment_flags();
+    if ~isstruct(value) || isempty(value)
+        return;
+    end
+    fields = metric_comment_fields();
+    for k = 1:numel(fields)
+        fieldName = fields{k};
+        if isfield(value,fieldName) && ~isempty(value.(fieldName))
+            flags.(fieldName) = logical(value.(fieldName)(1));
+        end
+    end
+end
+
+function fields = metric_comment_fields()
+    fields = { ...
+        'frequency', ...
+        'pairwise', ...
+        'states', ...
+        'motion_modulation', ...
+        'sce', ...
+        'clusters'};
+end
+
+function value = metric_comment_to_char(value)
+    if isempty(value)
+        value = '';
+        return;
+    end
+    while iscell(value) && numel(value)==1
+        value = value{1};
+        if isempty(value)
+            value = '';
+            return;
+        end
+    end
+    if iscell(value)
+        parts = cellfun(@metric_comment_to_char,value(:),'UniformOutput',false);
+        value = strjoin(parts,newline);
+    elseif isstring(value)
+        value(ismissing(value)) = "";
+        value = char(strjoin(value(:),newline));
+    elseif ischar(value)
+        if size(value,1) > 1
+            parts = cellstr(value);
+            parts = cellfun(@deblank,parts,'UniformOutput',false);
+            value = strjoin(parts,newline);
+        end
+    else
+        value = char(string(value));
+    end
+end
+
+function save_metric_comment_from_figure(tuner_fig,results_fig)
+    if isempty(tuner_fig) || ~ishghandle(tuner_fig) || ...
+            isempty(results_fig) || ~isgraphics(results_fig,'figure') || ...
+            ~isappdata(results_fig,'metrics_measure') || ...
+            ~isappdata(results_fig,'metrics_comment_edit')
+        return;
+    end
+    measure_name = lower(strtrim(char(string( ...
+        getappdata(results_fig,'metrics_measure')))));
+    if ~ismember(measure_name,metric_comment_fields())
+        return;
+    end
+    hEdit = getappdata(results_fig,'metrics_comment_edit');
+    if isempty(hEdit) || ~isgraphics(hEdit)
+        return;
+    end
+    comments = normalize_metric_comments(getappdata(tuner_fig,'metric_comments'));
+    new_comment = metric_comment_to_char(get(hEdit,'String'));
+    if strcmp(comments.(measure_name),new_comment)
+        return;
+    end
+    comments.(measure_name) = new_comment;
+    flags = default_metric_comment_flags();
+    if isappdata(tuner_fig,'metric_comments_modified')
+        flags = normalize_metric_comment_flags( ...
+            getappdata(tuner_fig,'metric_comments_modified'));
+    end
+    flags.(measure_name) = true;
+    setappdata(tuner_fig,'metric_comments',comments);
+    setappdata(tuner_fig,'metric_comments_modified',flags);
+end
+
+function commit_open_metric_comment(tuner_fig)
+    if isempty(tuner_fig) || ~ishghandle(tuner_fig) || ...
+            ~isappdata(tuner_fig,'metrics_results_figure')
+        return;
+    end
+    results_fig = getappdata(tuner_fig,'metrics_results_figure');
+    if ~isempty(results_fig) && isgraphics(results_fig,'figure')
+        save_metric_comment_from_figure(tuner_fig,results_fig);
+    end
+end
+
 function show_tuner_metrics_figure( ...
         tuner_fig,measure_name,activity,network,data_metrics,sampling_rate,plane_index)
     if isempty(tuner_fig) || ~ishghandle(tuner_fig)
@@ -11723,6 +11877,7 @@ function show_tuner_metrics_figure( ...
         old_fig = getappdata(tuner_fig,'metrics_results_figure');
     end
     if ~isempty(old_fig) && isgraphics(old_fig)
+        save_metric_comment_from_figure(tuner_fig,old_fig);
         delete(old_fig);
     end
 
@@ -11774,15 +11929,64 @@ function show_tuner_metrics_figure( ...
     setappdata(results_fig,'sampling_rate',sampling_rate);
     setappdata(results_fig,'plane_index',plane_index);
 
+    % Zone de tracé + encadré commentaire commun à toutes les métriques.
+    % Les figures qui contiennent un raster gardent une petite marge a droite
+    % pour reproduire le curseur vertical + la fleche du raster principal.
+    has_metrics_raster_navigation = ...
+        ismember(measure_name,{'states','sce','clusters'});
+    if has_metrics_raster_navigation
+        plot_panel_width = 0.945;
+    else
+        plot_panel_width = 0.98;
+    end
+    plot_panel = uipanel( ...
+        'Parent',results_fig, ...
+        'Units','normalized', ...
+        'Position',[0.01 0.135 plot_panel_width 0.855], ...
+        'BorderType','none', ...
+        'BackgroundColor','w', ...
+        'Tag','panel_metrics_plots');
+    comment_panel = uipanel( ...
+        'Parent',results_fig, ...
+        'Units','normalized', ...
+        'Position',[0.01 0.010 0.98 0.115], ...
+        'Title','Commentaire', ...
+        'FontWeight','bold', ...
+        'BackgroundColor',[0.97 0.97 0.97], ...
+        'Tag','panel_metrics_comment');
+    comments = normalize_metric_comments(getappdata(tuner_fig,'metric_comments'));
+    current_comment = comments.(measure_name);
+    hCommentEdit = uicontrol( ...
+        'Parent',comment_panel, ...
+        'Style','edit', ...
+        'Units','normalized', ...
+        'Position',[0.015 0.12 0.820 0.76], ...
+        'String',current_comment, ...
+        'HorizontalAlignment','left', ...
+        'Max',10, ...
+        'Min',0, ...
+        'BackgroundColor','w', ...
+        'Tag','edit_metrics_comment');
+    uicontrol( ...
+        'Parent',comment_panel, ...
+        'Style','pushbutton', ...
+        'Units','normalized', ...
+        'Position',[0.845 0.20 0.140 0.60], ...
+        'String','Sauvegarder', ...
+        'FontWeight','bold', ...
+        'Callback',@(~,~) save_metric_comment_from_figure( ...
+            tuner_fig,results_fig));
+    setappdata(results_fig,'metrics_comment_edit',hCommentEdit);
+
     switch measure_name
         case 'frequency'
-            layout = tiledlayout(results_fig,1,1, ...
+            layout = tiledlayout(plot_panel,1,1, ...
                 'TileSpacing','compact','Padding','compact');
             axFreq = nexttile(layout,1);
             setappdata(results_fig,'metrics_ax_freq',axFreq);
 
         case 'pairwise'
-            layout = tiledlayout(results_fig,1,2, ...
+            layout = tiledlayout(plot_panel,1,2, ...
                 'TileSpacing','compact','Padding','compact');
             axCorr = nexttile(layout,1);
             axCoupling = nexttile(layout,2);
@@ -11790,7 +11994,7 @@ function show_tuner_metrics_figure( ...
             setappdata(results_fig,'metrics_ax_coupling',axCoupling);
 
         case 'motion_modulation'
-            layout = tiledlayout(results_fig,2,1, ...
+            layout = tiledlayout(plot_panel,2,1, ...
                 'TileSpacing','compact','Padding','compact');
             axMotion = nexttile(layout,1);
             axMotionEnergy = nexttile(layout,2);
@@ -11802,7 +12006,7 @@ function show_tuner_metrics_figure( ...
             % detection temporelle, puis un resume textuel compact du seuil.
             % Le resume remplace les courbes/barres du modele nul qui
             % rendaient l'interpretation difficile.
-            layout = tiledlayout(results_fig,6,1, ...
+            layout = tiledlayout(plot_panel,6,1, ...
                 'TileSpacing','compact','Padding','compact');
             axSCE = nexttile(layout,1);
             axSCERaster = nexttile(layout,2,[2 1]);
@@ -11819,7 +12023,7 @@ function show_tuner_metrics_figure( ...
             %   - raster en haut, grand (3/6 de la hauteur) ;
             %   - etat moyen juste en dessous, compact (1/6) ;
             %   - trace de la cellule courante en bas (2/6).
-            layout = tiledlayout(results_fig,6,1, ...
+            layout = tiledlayout(plot_panel,6,1, ...
                 'TileSpacing','compact','Padding','compact');
             axStateRaster = nexttile(layout,1,[3 1]);
             axStateMean = nexttile(layout,4,[1 1]);
@@ -11834,7 +12038,7 @@ function show_tuner_metrics_figure( ...
             % Figure Clusters calquee sur la structure de la figure SCEs :
             % stabilite des clusters, raster colore, detection des evenements
             % d'assemblee, puis distribution nulle du nombre de cellules.
-            layout = tiledlayout(results_fig,6,1, ...
+            layout = tiledlayout(plot_panel,6,1, ...
                 'TileSpacing','compact','Padding','compact');
             axClustersStability = nexttile(layout,1);
             axClustersRaster = nexttile(layout,2,[2 1]);
@@ -11852,6 +12056,7 @@ function show_tuner_metrics_figure( ...
     end
 
     setappdata(results_fig,'metrics_layout',layout);
+    initialize_metrics_raster_navigation(tuner_fig,results_fig);
     set(results_fig,'CloseRequestFcn', ...
         @(src,~) close_tuner_metrics_figure(tuner_fig,src));
 
@@ -11864,6 +12069,7 @@ function show_tuner_metrics_figure( ...
 end
 
 function close_tuner_metrics_figure(tuner_fig,results_fig)
+    save_metric_comment_from_figure(tuner_fig,results_fig);
     if ~isempty(tuner_fig) && ishghandle(tuner_fig) && ...
             isappdata(tuner_fig,'metrics_results_figure')
         stored = getappdata(tuner_fig,'metrics_results_figure');
@@ -12164,6 +12370,11 @@ function refresh_tuner_metrics_figure(tuner_fig)
                     'metrics_clusters_static_plotted',true);
             end
     end
+
+    % La cellule courante peut changer sans retracer les panneaux statiques
+    % States/SCEs/Clusters. Le curseur et la fleche, eux, doivent suivre
+    % immediatement cette nouvelle cellule.
+    update_metrics_raster_navigation(tuner_fig,results_fig);
 end
 
 function selection_info = get_metrics_selection_for_current_cell( ...
@@ -12840,6 +13051,11 @@ function plot_tuner_state_raster( ...
     end
     nFramesDisplay = size(Raster_display,2);
     nDisplay = numel(display_ids);
+    results_fig = ancestor(ax,'figure');
+    if ~isempty(results_fig) && isgraphics(results_fig,'figure')
+        setappdata(results_fig,'metrics_raster_display_ids', ...
+            round(double(display_ids(:))));
+    end
     state_visible = combined_state(display_ids,:);
     state_colors = get_tuner_state_colors();
     hold(ax,'on');
@@ -13692,6 +13908,11 @@ function plot_tuner_clusters_panels( ...
     display_ids = display_ids(visible_ok);
     source_row_for_display = source_row_for_display(visible_ok);
     nDisplay = numel(display_ids);
+    results_fig = ancestor(axRaster,'figure');
+    if ~isempty(results_fig) && isgraphics(results_fig,'figure')
+        setappdata(results_fig,'metrics_raster_display_ids', ...
+            round(double(display_ids(:))));
+    end
 
     intervals = zeros(0,2);
     if isfield(C,'event_intervals_frames') && ...
@@ -14129,6 +14350,11 @@ function plot_tuner_sce_panels( ...
         end
 
         nDisplay = numel(display_ids);
+        results_fig = ancestor(axRaster,'figure');
+        if ~isempty(results_fig) && isgraphics(results_fig,'figure')
+            setappdata(results_fig,'metrics_raster_display_ids', ...
+                round(double(display_ids(:))));
+        end
         nFramesDisplay = size(Raster_display,2);
         hold(axRaster,'on');
         if nDisplay>0 && nFramesDisplay>0
@@ -14938,6 +15164,407 @@ function y = metrics_trace_at_frame(x,bad,frame)
     end
 end
 
+function initialize_metrics_raster_navigation(tuner_fig,results_fig)
+    % Curseur de navigation cellulaire des figures complementaires contenant
+    % un raster (States / SCEs / Clusters). Meme logique que dans le tuner :
+    % slider vertical a droite + fleche noire sur la cellule courante.
+    if isempty(tuner_fig) || ~ishghandle(tuner_fig) || ...
+            isempty(results_fig) || ~isgraphics(results_fig,'figure') || ...
+            ~isappdata(results_fig,'metrics_measure')
+        return;
+    end
+    measure_name = lower(strtrim(char(string( ...
+        getappdata(results_fig,'metrics_measure')))));
+    [ax,~] = get_metrics_raster_axis(results_fig,measure_name);
+    if isempty(ax) || ~isgraphics(ax,'axes')
+        return;
+    end
+
+    setappdata(results_fig,'metrics_raster_display_ids',zeros(0,1));
+    setappdata(results_fig,'metrics_raster_slider_syncing',false);
+    setappdata(results_fig,'metrics_raster_resize_sync_busy',false);
+
+    hSlider = uicontrol( ...
+        'Parent',results_fig, ...
+        'Style','slider', ...
+        'Units','pixels', ...
+        'Position',[1 1 12 40], ...
+        'Min',0, ...
+        'Max',1, ...
+        'Value',1, ...
+        'SliderStep',[1 1], ...
+        'Enable','off', ...
+        'Visible','off', ...
+        'Tag','metrics_raster_cell_slider', ...
+        'TooltipString','Navigation dans les cellules du raster complementaire', ...
+        'Callback',@(src,~) metrics_raster_slider_callback( ...
+            tuner_fig,results_fig,src));
+    setappdata(results_fig,'metrics_raster_cell_slider',hSlider);
+    setappdata(results_fig,'metrics_raster_cell_arrow',[]);
+
+    % Mettre a jour l'alignement lors d'un zoom Y ou d'une modification de
+    % geometrie du tiledlayout. Ces listeners ne changent jamais la cellule.
+    listeners = [ ...
+        addlistener(ax,'YLim','PostSet', ...
+            @(~,~) update_metrics_raster_navigation(tuner_fig,results_fig)), ...
+        addlistener(ax,'Position','PostSet', ...
+            @(~,~) update_metrics_raster_navigation(tuner_fig,results_fig)), ...
+        addlistener(ax,'YDir','PostSet', ...
+            @(~,~) update_metrics_raster_navigation(tuner_fig,results_fig))];
+    setappdata(results_fig,'metrics_raster_navigation_listeners',listeners);
+    set(results_fig,'SizeChangedFcn', ...
+        @(~,~) sync_metrics_raster_navigation_after_resize( ...
+            tuner_fig,results_fig));
+end
+
+function [ax,axis_field] = get_metrics_raster_axis(results_fig,measure_name)
+    ax = [];
+    axis_field = '';
+    if isempty(results_fig) || ~isgraphics(results_fig,'figure')
+        return;
+    end
+    if nargin < 2 || isempty(measure_name)
+        if ~isappdata(results_fig,'metrics_measure')
+            return;
+        end
+        measure_name = lower(strtrim(char(string( ...
+            getappdata(results_fig,'metrics_measure')))));
+    end
+    switch lower(strtrim(char(string(measure_name))))
+        case 'states'
+            axis_field = 'metrics_ax_state_raster';
+        case 'sce'
+            axis_field = 'metrics_ax_sce_raster';
+        case 'clusters'
+            axis_field = 'metrics_ax_clusters_raster';
+        otherwise
+            return;
+    end
+    if isappdata(results_fig,axis_field)
+        candidate = getappdata(results_fig,axis_field);
+        if ~isempty(candidate) && isgraphics(candidate,'axes')
+            ax = candidate;
+        end
+    end
+end
+
+function sync_metrics_raster_navigation_after_resize(tuner_fig,results_fig)
+    if isempty(results_fig) || ~isgraphics(results_fig,'figure')
+        return;
+    end
+    if isappdata(results_fig,'metrics_raster_resize_sync_busy') && ...
+            getappdata(results_fig,'metrics_raster_resize_sync_busy')
+        return;
+    end
+    setappdata(results_fig,'metrics_raster_resize_sync_busy',true);
+    cleanup = onCleanup(@() setappdata_if_valid( ...
+        results_fig,'metrics_raster_resize_sync_busy',false)); %#ok<NASGU>
+    try
+        drawnow limitrate nocallbacks;
+    catch
+        drawnow;
+    end
+    update_metrics_raster_navigation(tuner_fig,results_fig);
+end
+
+function figPix = get_figure_pixel_position_metrics(fig)
+    figPix = [];
+    if isempty(fig) || ~isgraphics(fig,'figure')
+        return;
+    end
+    old_units = get(fig,'Units');
+    cleanup = onCleanup(@() set(fig,'Units',old_units)); %#ok<NASGU>
+    try
+        set(fig,'Units','pixels');
+        figPix = double(get(fig,'Position'));
+    catch
+        figPix = [];
+    end
+end
+
+function update_metrics_raster_navigation(tuner_fig,results_fig)
+    % Synchronise le slider vertical et la fleche noire avec la cellule
+    % courante du tuner et avec la fenetre Y actuellement visible.
+    if isempty(tuner_fig) || ~ishghandle(tuner_fig) || ...
+            isempty(results_fig) || ~isgraphics(results_fig,'figure') || ...
+            ~isappdata(results_fig,'metrics_raster_cell_slider')
+        return;
+    end
+    [ax,~] = get_metrics_raster_axis(results_fig,[]);
+    if isempty(ax) || ~isgraphics(ax,'axes')
+        return;
+    end
+    hSlider = getappdata(results_fig,'metrics_raster_cell_slider');
+    if isempty(hSlider) || ~isgraphics(hSlider)
+        return;
+    end
+
+    ids = zeros(0,1);
+    if isappdata(results_fig,'metrics_raster_display_ids')
+        ids = getappdata(results_fig,'metrics_raster_display_ids');
+    end
+    ids = round(double(ids(:)));
+    ids = ids(isfinite(ids) & ids>=1);
+    n = numel(ids);
+
+    % Geometrie en pixels dans le referentiel de la figure. Une marge a
+    % droite du plot_panel a ete reservee pour ne jamais recouvrir le raster.
+    try
+        axPix = getpixelposition(ax,true);
+        figPix = get_figure_pixel_position_metrics(results_fig);
+    catch
+        axPix = [];
+        figPix = [];
+    end
+    if numel(axPix)==4 && numel(figPix)==4 && ...
+            all(isfinite([axPix figPix])) && ...
+            axPix(3)>0 && axPix(4)>0 && figPix(3)>0 && figPix(4)>0
+        sliderW = max(9,round(0.008*figPix(3)));
+        arrowGap = max(26,round(0.022*figPix(3)));
+        sliderX = axPix(1) + axPix(3) + arrowGap;
+        % Empêcher un debordement hors de la figure sur de petits ecrans.
+        sliderX = min(sliderX,figPix(3)-sliderW-3);
+        vertical_margin = min(axPix(2), ...
+            figPix(4)-axPix(2)-axPix(4));
+        endcap = max(0,min(round(0.010*figPix(4)), ...
+            floor(vertical_margin-2)));
+        set(hSlider,'Units','pixels','Position',[ ...
+            sliderX,axPix(2)-endcap,sliderW,axPix(4)+2*endcap]);
+    end
+
+    yl = ylim(ax);
+    first_visible = max(1,ceil(yl(1)));
+    last_visible = min(n,floor(yl(2)));
+    if n==0 || any(~isfinite(yl)) || diff(yl)<=0 || ...
+            first_visible>last_visible
+        set(hSlider,'Visible','off','Enable','off');
+        update_metrics_raster_arrow(tuner_fig,results_fig,ax,ids,[]);
+        return;
+    end
+
+    cid = [];
+    if isappdata(tuner_fig,'cell_id')
+        cid = getappdata(tuner_fig,'cell_id');
+    end
+    row = [];
+    if ~isempty(cid) && isscalar(cid) && isfinite(double(cid))
+        row = find(ids==round(double(cid)),1);
+    end
+
+    % Le slider reste utilisable meme si la cellule courante n'appartient
+    % pas a cette metrique ; dans ce cas le thumb se place sur la premiere
+    % ligne visible et seule la fleche est masquee.
+    slider_row = row;
+    if isempty(slider_row) || slider_row<first_visible || slider_row>last_visible
+        slider_row = first_visible;
+    end
+
+    setappdata(results_fig,'metrics_raster_slider_syncing',true);
+    cleanup = onCleanup(@() setappdata_if_valid( ...
+        results_fig,'metrics_raster_slider_syncing',false)); %#ok<NASGU>
+    set(hSlider,'Visible','on');
+
+    full_view = n>1 && ...
+        all(abs(yl-[0.5 n+0.5]) < 1e-6*max(1,n));
+    if n==1
+        set(hSlider,'Enable','off','Min',0,'Max',1,'Value',1, ...
+            'SliderStep',[1 1]);
+    elseif full_view
+        if strcmp(get(ax,'YDir'),'reverse')
+            value = n-slider_row+1;
+        else
+            value = slider_row;
+        end
+        small_step = 1/(n-1);
+        large_step = min(1,max(small_step,5/(n-1)));
+        set(hSlider,'Enable','on','Min',1,'Max',n,'Value',value, ...
+            'SliderStep',[small_step large_step]);
+    else
+        span = diff(yl);
+        if strcmp(get(ax,'YDir'),'reverse')
+            value = yl(2)-slider_row;
+        else
+            value = slider_row-yl(1);
+        end
+        value = max(0,min(span,value));
+        small_step = min(1,1/max(span,eps));
+        large_step = min(1,5/max(span,eps));
+        set(hSlider,'Enable','on','Min',0,'Max',span,'Value',value, ...
+            'SliderStep',[small_step large_step]);
+    end
+
+    update_metrics_raster_arrow(tuner_fig,results_fig,ax,ids,row);
+    try
+        drawnow limitrate nocallbacks;
+    catch
+        drawnow;
+    end
+end
+
+function update_metrics_raster_arrow(tuner_fig,results_fig,ax,ids,row)
+    if isempty(results_fig) || ~isgraphics(results_fig,'figure')
+        return;
+    end
+    hArrow = [];
+    if isappdata(results_fig,'metrics_raster_cell_arrow')
+        hArrow = getappdata(results_fig,'metrics_raster_cell_arrow');
+    end
+    if isempty(row) || isempty(ids) || isempty(ax) || ...
+            ~isgraphics(ax,'axes')
+        if ~isempty(hArrow) && isgraphics(hArrow)
+            set(hArrow,'Visible','off');
+        end
+        return;
+    end
+    yl = ylim(ax);
+    if numel(yl)~=2 || any(~isfinite(yl)) || yl(2)<=yl(1) || ...
+            row<yl(1) || row>yl(2)
+        if ~isempty(hArrow) && isgraphics(hArrow)
+            set(hArrow,'Visible','off');
+        end
+        return;
+    end
+    if ~isappdata(results_fig,'metrics_raster_cell_slider')
+        return;
+    end
+    hSlider = getappdata(results_fig,'metrics_raster_cell_slider');
+    if isempty(hSlider) || ~isgraphics(hSlider)
+        return;
+    end
+    try
+        axPix = getpixelposition(ax,true);
+        sliderPix = getpixelposition(hSlider,false);
+        figPix = get_figure_pixel_position_metrics(results_fig);
+    catch
+        return;
+    end
+    if numel(axPix)~=4 || numel(sliderPix)~=4 || numel(figPix)~=4
+        return;
+    end
+    % Convertir le rang de cellule en coordonnee pixel du CENTRE de la
+    % ligne correspondante. La figure complementaire utilise un uicontrol
+    % de texte pour la fleche ; son rendu peut legerement decaler la pointe
+    % vers le haut selon la police/plateforme. On compense donc tres peu,
+    % puis on borne strictement la fleche a la hauteur utile du raster pour
+    % eviter toute impression de mauvais alignement sur la premiere/derniere
+    % ligne visible.
+    fraction = (row-yl(1))/(yl(2)-yl(1));
+    if strcmp(get(ax,'YDir'),'reverse')
+        fraction = 1-fraction;
+    end
+    fraction = max(0,min(1,fraction));
+    yRowPix = axPix(2) + axPix(4)*fraction;
+    arrowH = max(18,round(0.028*figPix(4)));
+    xArrowPix = axPix(1) + axPix(3) + 1;
+    arrowW = max(14,min(max(22,round(0.020*figPix(3))), ...
+        sliderPix(1)-xArrowPix-1));
+    arrow_visual_y_offset_px = -3;
+    yArrowPix = round(yRowPix - arrowH/2 + arrow_visual_y_offset_px);
+    minY = round(axPix(2));
+    maxY = round(axPix(2) + axPix(4) - arrowH);
+    if maxY < minY
+        maxY = minY;
+    end
+    yArrowPix = max(minY,min(maxY,yArrowPix));
+
+    if isempty(hArrow) || ~isgraphics(hArrow,'uicontrol')
+        if ~isempty(hArrow) && isgraphics(hArrow)
+            delete(hArrow);
+        end
+        hArrow = uicontrol( ...
+            'Parent',results_fig, ...
+            'Style','text', ...
+            'Units','pixels', ...
+            'String',char(8592), ...
+            'FontSize',16, ...
+            'FontWeight','bold', ...
+            'ForegroundColor',[0 0 0], ...
+            'BackgroundColor','w', ...
+            'HorizontalAlignment','center', ...
+            'Enable','inactive', ...
+            'HitTest','off', ...
+            'Tag','metrics_current_cell_raster_arrow');
+        setappdata(results_fig,'metrics_raster_cell_arrow',hArrow);
+    end
+    set(hArrow, ...
+        'Units','pixels', ...
+        'Position',[xArrowPix yArrowPix arrowW arrowH], ...
+        'String',char(8592), ...
+        'Visible','on');
+    try
+        uistack(hArrow,'top');
+    catch
+    end
+end
+
+function metrics_raster_slider_callback(tuner_fig,results_fig,hSlider)
+    if isempty(tuner_fig) || ~ishghandle(tuner_fig) || ...
+            isempty(results_fig) || ~isgraphics(results_fig,'figure') || ...
+            isempty(hSlider) || ~isgraphics(hSlider) || ...
+            (isappdata(results_fig,'metrics_raster_slider_syncing') && ...
+             getappdata(results_fig,'metrics_raster_slider_syncing'))
+        return;
+    end
+    [ax,~] = get_metrics_raster_axis(results_fig,[]);
+    if isempty(ax) || ~isgraphics(ax,'axes') || ...
+            ~isappdata(results_fig,'metrics_raster_display_ids')
+        return;
+    end
+    ids = round(double(getappdata( ...
+        results_fig,'metrics_raster_display_ids')));
+    ids = ids(:);
+    ids = ids(isfinite(ids) & ids>=1);
+    n = numel(ids);
+    if n==0
+        return;
+    end
+    yl = ylim(ax);
+    first_visible = max(1,ceil(yl(1)));
+    last_visible = min(n,floor(yl(2)));
+    if first_visible>last_visible
+        return;
+    end
+    requested_value = double(get(hSlider,'Value'));
+    full_view = n>1 && ...
+        all(abs(yl-[0.5 n+0.5]) < 1e-6*max(1,n));
+    if n==1
+        row = 1;
+    elseif full_view
+        if strcmp(get(ax,'YDir'),'reverse')
+            row = n-round(requested_value)+1;
+        else
+            row = round(requested_value);
+        end
+    elseif strcmp(get(ax,'YDir'),'reverse')
+        row = round(yl(2)-requested_value);
+    else
+        row = round(yl(1)+requested_value);
+    end
+    row = max(first_visible,min(last_visible,row));
+    cid = ids(row);
+
+    if ~isappdata(tuner_fig,'order_cells')
+        return;
+    end
+    order_cells = round(double(getappdata(tuner_fig,'order_cells')));
+    order_cells = order_cells(:);
+    idx = find(order_cells==cid,1);
+    if isempty(idx)
+        [found,ranks] = ismember(order_cells,ids);
+        visible_eligible = found & ranks>=first_visible & ranks<=last_visible;
+        eligible = find(visible_eligible);
+        if isempty(eligible)
+            update_metrics_raster_navigation(tuner_fig,results_fig);
+            return;
+        end
+        [~,nearest] = min(abs(ranks(eligible)-row));
+        idx = eligible(nearest);
+    end
+
+    update_current_cell(tuner_fig,idx);
+    update_metrics_raster_navigation(tuner_fig,results_fig);
+end
+
 function sync_metrics_raster_view(tuner_fig)
     if isempty(tuner_fig) || ~ishghandle(tuner_fig) || ...
             ~isappdata(tuner_fig,'metrics_results_figure') || ...
@@ -15018,6 +15645,7 @@ function sync_metrics_raster_view(tuner_fig)
     cleanup = onCleanup(@() setappdata_if_valid( ...
         results_fig,'metrics_raster_view_sync_busy',false)); %#ok<NASGU>
     set(axTarget,'XLim',xl,'YLim',yl);
+    update_metrics_raster_navigation(tuner_fig,results_fig);
 end
 
 function sync_metrics_time_cursor_on_axis( ...
