@@ -571,6 +571,15 @@ function update_cell_selection_summary( ...
 
     detection_threshold_sigma = ...
         3.09;
+    if isfield(opts,'detection_mode') && strcmp(opts.detection_mode,'deconvolution')
+        detection_threshold_sigma = NaN;
+        savgol_window_ms = NaN;
+        savgol_window_frames = NaN;
+        savgol_polynomial = NaN;
+        refractory_period_ms = NaN;
+        refractory_period_frames = NaN;
+        prominence_factor = NaN;
+    end
 
 
     %==============================================================

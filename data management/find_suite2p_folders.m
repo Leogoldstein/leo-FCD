@@ -2,6 +2,14 @@ function [suite2p_folders, TSeriesPaths, ZSeriesPaths, xml_paths_all, ...
     true_xml_paths, lastFolderNames, Fallmat_paths] = ...
     find_suite2p_folders(selectedFolders)
 
+    % Les selections peuvent etre des chemins seuls (char/string),
+    % ou une liste de chemins sous forme de cellules.
+    if ischar(selectedFolders)
+        selectedFolders = {selectedFolders};
+    elseif isstring(selectedFolders)
+        selectedFolders = cellstr(selectedFolders(:));
+    end
+
     labels = {'Gcamp', 'Red', 'Blue', 'Green'};
 
     suite2p_folders = cell(0,4);
@@ -18,7 +26,7 @@ function [suite2p_folders, TSeriesPaths, ZSeriesPaths, xml_paths_all, ...
     for idx = 1:numel(selectedFolders)
 
         selectedFolder = ...
-            selectedFolders{idx};
+            normalize_folder_path(selectedFolders{idx});
 
         if ~isfolder(selectedFolder)
 
@@ -27,6 +35,39 @@ function [suite2p_folders, TSeriesPaths, ZSeriesPaths, xml_paths_all, ...
                 selectedFolder);
 
             continue;
+        end
+
+        % ==========================================================
+        % Entree possible : dossier parent OU TSeries GCaMP direct
+        %
+        % - Dossier parent : explorer et selectionner les GCaMP.
+        % - Chemin TSeries : selectionner uniquement ce GCaMP,
+        %   mais chercher les autres canaux et ZSeries a cote.
+        %
+        % Exemple : ...\before\TSeries-...-gcamp-002
+        % ==========================================================
+        [parent_folder, selected_name] = fileparts(selectedFolder);
+
+        is_direct_tseries = startsWith( ...
+            selected_name, 'TSeries', 'IgnoreCase', true);
+
+        direct_gcamp_path = '';
+
+        if is_direct_tseries
+            if ~contains(selected_name, 'gcamp', 'IgnoreCase', true)
+                warning( ...
+                    ['TSeries direct non GCaMP ignore : %s. ' ...
+                     'Un TSeries GCaMP est necessaire comme reference.'], ...
+                    selectedFolder);
+                continue;
+            end
+
+            direct_gcamp_path = selectedFolder;
+            selectedFolder = parent_folder;
+
+            fprintf( ...
+                'TSeries GCaMP fourni directement : %s\n', ...
+                direct_gcamp_path);
         end
 
         % ==========================================================
@@ -97,6 +138,13 @@ function [suite2p_folders, TSeriesPaths, ZSeriesPaths, xml_paths_all, ...
                 gcamp_paths{end+1,1} = ...
                     fullPath;
             end
+        end
+
+        % Si le chemin fourni est deja un TSeries GCaMP, il est
+        % prioritaire et exclusif, meme si d'autres GCaMP existent
+        % dans le meme dossier parent.
+        if is_direct_tseries
+            gcamp_paths = {direct_gcamp_path};
         end
 
         if isempty(gcamp_paths)
@@ -272,6 +320,8 @@ function [suite2p_folders, TSeriesPaths, ZSeriesPaths, xml_paths_all, ...
             for k = 2:numel(labels)
 
                 matched_path = '';
+                candidate_paths = {};
+                candidate_names = {};
 
                 for i = 1:numel(all_paths)
 
@@ -331,8 +381,16 @@ function [suite2p_folders, TSeriesPaths, ZSeriesPaths, xml_paths_all, ...
                         continue;
                     end
 
+                    % Enregistrer les TSeries de ce canal pour permettre
+                    % un repli lorsqu'il n'en existe qu'un seul.
+                    candidate_paths{end+1,1} = ...
+                        this_path; %#ok<AGROW>
+
+                    candidate_names{end+1,1} = ...
+                        this_name; %#ok<AGROW>
+
                     % ==============================================
-                    % Numéro final du TSeries
+                    % Priorité : même numéro final que le GCaMP
                     % ==============================================
 
                     this_num = ...
@@ -342,17 +400,8 @@ function [suite2p_folders, TSeriesPaths, ZSeriesPaths, xml_paths_all, ...
                             'tokens', ...
                             'once');
 
-                    if isempty(this_num)
-                        continue;
-                    end
-
-                    % ==============================================
-                    % Même numéro que GCaMP
-                    % ==============================================
-
-                    if strcmp( ...
-                            this_num{1}, ...
-                            gcamp_num)
+                    if ~isempty(this_num) && ...
+                            strcmp(this_num{1}, gcamp_num)
 
                         matched_path = ...
                             this_path;
@@ -364,6 +413,26 @@ function [suite2p_folders, TSeriesPaths, ZSeriesPaths, xml_paths_all, ...
 
                         break;
                     end
+                end
+
+                % ==============================================
+                % Repli : un seul TSeries électroporé de ce canal
+                % Le sélectionner même si son numéro diffère.
+                % Si plusieurs candidats existent, ne pas deviner.
+                % ==============================================
+
+                if isempty(matched_path) && ...
+                        numel(candidate_paths) == 1
+
+                    matched_path = ...
+                        candidate_paths{1};
+
+                    fprintf( ...
+                        ['%s selected (unique TSeries, number ' ...
+                         'different from GCaMP %s): %s\n'], ...
+                        labels{k}, ...
+                        gcamp_name, ...
+                        candidate_names{1});
                 end
 
                 TSeriesPaths{output_idx,k} = ...

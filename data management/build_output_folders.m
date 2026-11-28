@@ -3,7 +3,8 @@ function selected_groups = build_output_folders( ...
         root_folders, ...
         automatic_selection, ...
         include_electroporated, ...
-        age_group)
+        age_group, ...
+        treatment_status)
 
     %==============================================================%
     % Vérification de selected_groups
@@ -44,8 +45,7 @@ function selected_groups = build_output_folders( ...
 
         return;
     end
-
-
+    
     %==============================================================%
     % Valeurs par défaut
     %==============================================================%
@@ -106,6 +106,19 @@ function selected_groups = build_output_folders( ...
             'build_output_folders:InvalidAgeGroup', ...
             ['age_group doit être une structure ', ...
              'indexée par type expérimental.']);
+    end
+
+
+    %==============================================================%
+    % Statut de traitement par groupe (FCD Adult uniquement)
+    %==============================================================%
+    if nargin < 6 || isempty(treatment_status)
+        treatment_status = struct();
+    end
+
+    if ~isstruct(treatment_status)
+        error('build_output_folders:InvalidTreatmentStatus', ...
+            'treatment_status doit être une structure indexée par type.');
     end
 
 
@@ -216,6 +229,33 @@ function selected_groups = build_output_folders( ...
 
 
         %----------------------------------------------------------%
+        % Statut de traitement : uniquement FCD Adult
+        %----------------------------------------------------------%
+        treatment_subfolder = '';
+
+        if strcmpi(current_type, 'FCD') && ...
+                strcmpi(current_age_group, 'Adult')
+
+            current_treatment_status = 'non-treated';
+            if isfield(treatment_status, current_type) && ...
+                    ~isempty(treatment_status.(current_type))
+                current_treatment_status = ...
+                    char(string(treatment_status.(current_type)));
+            end
+
+            switch lower(strtrim(current_treatment_status))
+                case 'treated'
+                    treatment_subfolder = 'Traité';
+                case 'non-treated'
+                    treatment_subfolder = '';  % Pas de sous-dossier supplémentaire
+                otherwise
+                    error('build_output_folders:InvalidTreatmentValue', ...
+                        'treatment_status.FCD doit être treated ou non-treated.');
+            end
+        end
+
+
+        %----------------------------------------------------------%
         % Racine Summary plots
         %----------------------------------------------------------%
         summary_root_folder = ...
@@ -246,6 +286,13 @@ function selected_groups = build_output_folders( ...
             fullfile( ...
                 current_output_root, ...
                 current_age_group);
+
+
+        % Ajouter le niveau Traité uniquement pour FCD Adult traités
+        if ~isempty(treatment_subfolder)
+            current_age_folder = fullfile( ...
+                current_age_folder, treatment_subfolder);
+        end
 
 
         if exist( ...
@@ -371,6 +418,7 @@ function selected_groups = build_output_folders( ...
                 % Dossier final
                 %
                 % ...\<Development/Adult>\
+                %     <Traité>\  (FCD Adult traités uniquement)
                 %     <line>\
                 %     <animal>\
                 %     <date>\

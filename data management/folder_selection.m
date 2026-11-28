@@ -1,6 +1,6 @@
 function [selected_groups, animal_date_list] = folder_selection( ...
     choices, group_order, dataFolders_by_group, selected_groups, ...
-    automatic_selection, include_electroporated, age_group)
+    automatic_selection, include_electroporated, age_group, treatment_status)
 
     root_path = 'D:\Imaging';
 
@@ -215,7 +215,8 @@ function [selected_groups, animal_date_list] = folder_selection( ...
             root_folders, ...
             automatic_selection, ...
             include_electroporated, ...
-            age_group);
+            age_group, ...
+            treatment_status);
 
     % ==============================================================
     % Fusion avec selected_groups existant
@@ -227,10 +228,343 @@ function [selected_groups, animal_date_list] = folder_selection( ...
     % dans paths, data et metadata. Les fonctions motion/stim ne doivent
     % donc plus effectuer leur propre realignement.
     % ==============================================================
-    selected_groups = ...
-        update_selected_groups_in_place( ...
-            selected_groups, ...
-            new_selected_groups);
+    % Pour les animaux traites, la separation before/after se fait
+    % APRES create_gcamp_output_folders et build_output_folders : ces
+    % fonctions continuent ainsi a recevoir la structure habituelle.
+    %
+    % treatment_status est defini PAR TYPE dans
+    % select_data_folders_by_group :
+    %   treatment_status.FCD = 'treated';
+    %   treatment_status.SHAM = ...;
+    % Il faut donc traiter chaque type independamment.
+    previous_selected_groups = selected_groups;
+    selected_groups = struct();
+
+    for t = 1:numel(type_names)
+
+        current_type = type_names{t};
+
+        new_for_type = struct();
+        new_for_type.(current_type) = ...
+            new_selected_groups.(current_type);
+
+        old_for_type = struct();
+        if isstruct(previous_selected_groups) && ...
+                isfield(previous_selected_groups, current_type)
+
+            old_for_type.(current_type) = ...
+                previous_selected_groups.(current_type);
+        else
+            old_for_type.(current_type) = struct([]);
+        end
+
+        if is_treated_type(treatment_status, current_type)
+
+            result = ...
+                update_selected_groups_by_treatment( ...
+                    old_for_type, new_for_type);
+        else
+
+            % Une ancienne selection en before/after ne peut pas etre
+            % utilisee telle quelle par la fusion de groupes plats.
+            % Cette situation peut survenir si le mode change entre
+            % deux appels du pipeline.
+            old_value = old_for_type.(current_type);
+            if isstruct(old_value) && isscalar(old_value) && ...
+                    ~isfield(old_value, 'animal') && ...
+                    (isfield(old_value, 'before') || ...
+                     isfield(old_value, 'after') || ...
+                     isfield(old_value, 'unclassified'))
+
+                warning('folder_selection:TreatmentModeChanged', ...
+                    ['Le type %s n''est plus selectionne en mode treated : ' ...
+                     'reconstruction de la structure plate.'], ...
+                    current_type);
+                old_for_type.(current_type) = struct([]);
+            end
+
+            result = ...
+                update_selected_groups_in_place( ...
+                    old_for_type, new_for_type);
+        end
+
+        selected_groups.(current_type) = ...
+            result.(current_type);
+    end
+end
+
+
+% =====================================================================
+% Lecture de treatment_status, compatible avec un statut par type
+% =====================================================================
+
+function tf = is_treated_type(treatment_status, current_type)
+
+    tf = false;
+
+    if isstruct(treatment_status)
+        if ~isfield(treatment_status, current_type)
+            return;
+        end
+        value = treatment_status.(current_type);
+    else
+        % Compatibilite avec les anciens appels utilisant un seul statut.
+        value = treatment_status;
+    end
+
+    if iscell(value)
+        if isempty(value)
+            return;
+        end
+        value = value{1};
+    end
+
+    if isempty(value)
+        return;
+    end
+
+    if ischar(value) || isstring(value) || iscategorical(value)
+        tf = any(strcmpi(strtrim(string(value)), "treated"), 'all');
+    end
+end
+
+
+% =====================================================================
+% Organisation des animaux traites par phase (before / after)
+% =====================================================================
+
+function selected_groups = update_selected_groups_by_treatment( ...
+        old_selected_groups, new_selected_groups)
+
+    % Exemples de sortie :
+    % selected_groups.FCD.before(k)
+    % selected_groups.FCD.after(k)
+    %
+    % Chaque animal peut figurer dans les deux branches : seuls ses
+    % recordings de la phase concernee y sont presents.
+    % Un chemin sans dossier before/after est conserve dans
+    % .unclassified avec un avertissement (aucune perte de donnees).
+
+    if ~isstruct(new_selected_groups) || ...
+            isempty(fieldnames(new_selected_groups))
+
+        selected_groups = old_selected_groups;
+        return;
+    end
+
+    new_by_phase = ...
+        split_groups_by_tseries_treatment(new_selected_groups);
+
+    % Compatible avec un ancien selected_groups plat OU deja subdivise.
+    old_by_phase = ...
+        ensure_groups_split_by_treatment(old_selected_groups);
+
+    selected_groups = struct();
+    type_names = fieldnames(new_by_phase);
+
+    for t = 1:numel(type_names)
+
+        type_name = type_names{t};
+        phase_names = fieldnames(new_by_phase.(type_name));
+
+        for p = 1:numel(phase_names)
+
+            phase_name = phase_names{p};
+            new_flat = struct();
+            new_flat.(type_name) = ...
+                new_by_phase.(type_name).(phase_name);
+
+            old_flat = struct();
+            if isfield(old_by_phase, type_name) && ...
+                    isfield(old_by_phase.(type_name), phase_name)
+
+                old_flat.(type_name) = ...
+                    old_by_phase.(type_name).(phase_name);
+            else
+                old_flat.(type_name) = struct([]);
+            end
+
+            % Reutilise le mapping TSeries existant pour realigner
+            % paths, data et metadata, independamment pour chaque phase.
+            merged = ...
+                update_selected_groups_in_place(old_flat, new_flat);
+
+            selected_groups.(type_name).(phase_name) = ...
+                merged.(type_name);
+        end
+    end
+end
+
+
+function by_phase = ensure_groups_split_by_treatment(groups)
+
+    by_phase = struct();
+
+    if ~isstruct(groups) || isempty(fieldnames(groups))
+        return;
+    end
+
+    type_names = fieldnames(groups);
+
+    for t = 1:numel(type_names)
+
+        type_name = type_names{t};
+        value = groups.(type_name);
+
+        if isstruct(value) && isscalar(value) && ...
+                ~isfield(value, 'animal') && ...
+                (isfield(value, 'before') || ...
+                 isfield(value, 'after') || ...
+                 isfield(value, 'unclassified'))
+
+            % Ancienne structure deja subdivisee.
+            by_phase.(type_name) = value;
+
+        else
+
+            % Ancienne structure de la forme selected_groups.FCD(k).
+            one_type = struct();
+            one_type.(type_name) = value;
+            split = split_groups_by_tseries_treatment(one_type);
+            by_phase.(type_name) = split.(type_name);
+        end
+    end
+end
+
+
+function by_phase = split_groups_by_tseries_treatment(groups)
+
+    by_phase = struct();
+
+    if ~isstruct(groups) || isempty(fieldnames(groups))
+        return;
+    end
+
+    type_names = fieldnames(groups);
+
+    for t = 1:numel(type_names)
+
+        type_name = type_names{t};
+        by_phase.(type_name) = struct();
+        animals = groups.(type_name);
+
+        for k = 1:numel(animals)
+
+            animal = animals(k);
+            nRecords = get_recording_count(animal);
+            tseries = get_path_matrix(animal, 'TSeries', nRecords, 4);
+            phase_for_recording = strings(nRecords, 1);
+
+            for r = 1:nRecords
+
+                % Seule la premiere colonne (GCaMP) fait foi.
+                path = force_char_path(get_cell_safe(tseries, r, 1));
+                phase_for_recording(r) = treatment_phase_from_tseries(path);
+            end
+
+            phases = {'before', 'after', 'unclassified'};
+
+            for p = 1:numel(phases)
+
+                phase_name = phases{p};
+                idx = find(phase_for_recording == string(phase_name));
+
+                if isempty(idx)
+                    continue;
+                end
+
+                if strcmp(phase_name, 'unclassified')
+                    warning('folder_selection:MissingTreatmentPhase', ...
+                        ['Animal %s : %d TSeries sans dossier before/after. ' ...
+                         'Enregistrements conserves dans %s.unclassified.'], ...
+                        animal.animal, numel(idx), type_name);
+                end
+
+                phase_animal = subset_animal_recordings(animal, idx);
+
+                if ~isfield(by_phase.(type_name), phase_name) || ...
+                        isempty(by_phase.(type_name).(phase_name))
+
+                    by_phase.(type_name).(phase_name) = phase_animal;
+
+                else
+
+                    existing = by_phase.(type_name).(phase_name);
+                    [existing, phase_animal] = ...
+                        harmonize_struct_fields_for_append( ...
+                            existing, phase_animal);
+
+                    existing(end+1,1) = phase_animal;
+                    by_phase.(type_name).(phase_name) = existing;
+                end
+            end
+        end
+    end
+end
+
+
+function phase = treatment_phase_from_tseries(tseries_path)
+
+    phase = "unclassified";
+
+    if isempty(tseries_path)
+        return;
+    end
+
+    % Detection sur le nom EXACT du dossier parent de TSeries,
+    % independamment des majuscules / minuscules.
+    tseries_path = char(normalize_one_path(tseries_path));
+    [parent_folder, ~] = fileparts(tseries_path);
+    [~, parent_name] = fileparts(parent_folder);
+
+    if strcmpi(parent_name, 'before')
+        phase = "before";
+    elseif strcmpi(parent_name, 'after')
+        phase = "after";
+    end
+end
+
+
+function out = subset_animal_recordings(animal, indices)
+
+    % Selectionner LES MEMES lignes dans tous les champs par recording.
+    % Cela evite de dissocier paths.TSeries, dates/ages, data, metadata.
+    indices = indices(:);
+    nOld = get_recording_count(animal);
+    nNew = numel(indices);
+    out = animal;
+
+    % Un seul recording : ne jamais reduire une matrice 1x4 TSeries
+    % (ou 1x5 XML) a sa seule premiere colonne.
+    if nOld == 1 && isequal(indices, 1)
+        return;
+    end
+
+    fields = fieldnames(animal);
+
+    for f = 1:numel(fields)
+
+        fn = fields{f};
+
+        if strcmp(fn, 'dates') || strcmp(fn, 'ages')
+            values = get_group_vector(animal, fn, nOld);
+            out.(fn) = values(indices);
+
+        elseif strcmp(fn, 'paths') || ...
+                strcmp(fn, 'data') || strcmp(fn, 'metadata')
+
+            value = animal.(fn);
+            if isstruct(value)
+                out.(fn) = ...
+                    subset_struct_for_current_selection( ...
+                        value, indices, nOld, nNew);
+            end
+
+        elseif is_recording_indexed_cell(animal.(fn), nOld)
+            out.(fn) = subset_recording_cell( ...
+                animal.(fn), indices, nNew, nOld);
+        end
+    end
 end
 
 
@@ -723,7 +1057,8 @@ function final_group = keep_group_current_selection( ...
                 subset_recording_cell( ...
                     old_value, ...
                     old_indices, ...
-                    nNew);
+                    nNew, ...
+                    nOld);
 
         elseif ~isfield(final_group, fn) || ...
                 isempty(final_group.(fn))
@@ -1268,7 +1603,8 @@ function new_struct = subset_struct_for_current_selection( ...
                 subset_recording_cell( ...
                     old_value, ...
                     old_indices, ...
-                    nNew);
+                    nNew, ...
+                    nOld);
 
         else
 
@@ -1282,7 +1618,8 @@ end
 function out = subset_recording_cell( ...
         C, ...
         old_indices, ...
-        nNew)
+        nNew, ...
+        nOld)
 
     if isempty(C)
 
@@ -1300,7 +1637,20 @@ function out = subset_recording_cell( ...
         return;
     end
 
-    % Vecteur ligne = une valeur par recording.
+    % Une matrice 1x4 avec UN seul recording represente quatre
+    % colonnes du meme recording (ex. TSeries), pas quatre recordings.
+    if nargin >= 4 && nOld == 1 && size(C,1) == 1
+
+        out = cell(nNew, size(C,2));
+        for j = 1:nNew
+            if old_indices(j) == 1
+                out(j,:) = C(1,:);
+            end
+        end
+        return;
+    end
+
+    % Sinon, un vecteur ligne peut representer un element par recording.
     if size(C,1) == 1 && ...
             size(C,2) > 1
 

@@ -27,34 +27,40 @@ end
 % CHOIX DES DOSSIERS / MODE DE SÉLECTION
 % ============================================================
 
-[root_folders, selected_folders, include_electroporated, ...
-    automatic_selection, selection_mode, age_group] = ...
-    select_data_folders_by_group( ...
+
+    [root_folders, ...
+    selected_folders, ...
+    include_electroporated, ...
+    automatic_selection, ...
+    selection_mode, ...
+    age_group, ...
+    treatment_status ...
+    ] = select_data_folders_by_group( ...
         choices, ...
         group_order);
 
 
-%% ============================================================
+% ============================================================
 % RECHARGEMENT ÉVENTUEL DU DERNIER selected_groups
 % ============================================================
 
-[selected_groups, selected_groups_reloaded, recap_all] = ...
-    load_last_selected_groups( ...
-        root_folders, ...
-        choices, ...
-        group_order, ...
-        selection_mode, ...
-        age_group, ...
-        include_electroporated);
+% [selected_groups, selected_groups_reloaded, recap_all] = ...
+%     load_last_selected_groups( ...
+%         root_folders, ...
+%         choices, ...
+%         group_order, ...
+%         selection_mode, ...
+%         age_group, ...
+%         include_electroporated);
 
 
-%% ============================================================
+% ============================================================
 % CONSTRUCTION ET DATA PROCESSING
 %
 % Ignoré si selected_groups a été rechargé
 % ============================================================
 
-if ~selected_groups_reloaded
+%if ~selected_groups_reloaded
 
     % --------------------------------------------------------
     % CONSTRUCTION / MISE À JOUR DE LA SÉLECTION
@@ -68,7 +74,8 @@ if ~selected_groups_reloaded
             selected_groups, ...
             automatic_selection, ...
             include_electroporated, ...
-            age_group);
+            age_group, ...
+            treatment_status);
 
 
     % --------------------------------------------------------
@@ -90,6 +97,14 @@ if ~selected_groups_reloaded
 
     
     % --------------------------------------------------------
+    % MEAN IMAGES
+    % ---------------------------------------------------------
+
+    selected_groups = save_selected_groups_mean_images( ...
+        selected_groups, ...
+        automatic_selection);
+
+    % --------------------------------------------------------
     % RECAP
     % ---------------------------------------------------------
 
@@ -97,8 +112,7 @@ if ~selected_groups_reloaded
         create_summary_sheets( ...
             selected_groups);
 
-
-    %% --------------------------------------------------------
+    % --------------------------------------------------------
     % DATA PROCESSING
     % ---------------------------------------------------------
     processing_mode = 'load_only';
@@ -114,22 +128,19 @@ if ~selected_groups_reloaded
     %% --------------------------------------------------------
     % PEAK DETECTION
     % ---------------------------------------------------------
-    %detection_mode = 'load_only';
-    %detection_mode = 'interactive';
-    detection_mode = 'viewer';
-    %detection_mode 
-    % = 'clear';
+    detection_mode = 'deconvolution';  % 'deconvolution' ou 'prominence'
+    workflow_mode = 'viewer';  % 'interactive', 'viewer', 'load_only', 'clear'
     [selected_groups, recap_all] = ...
         DF_peak_detection( ...
             selected_groups, ...
             include_electroporated, ...
             automatic_selection, ...
             recap_all, ...
-            detection_mode);
-end
+            workflow_mode, detection_mode);
+%end
 
 
-% ============================================================
+%% ============================================================
 % SAUVEGARDE (lancer que si selected_groups a changé)
 % ============================================================
 
@@ -158,7 +169,7 @@ save_selected_groups( ...
     filter_selected_groups_by_recording_keep( ...
         selected_groups, recap_all);
    
-
+%%
 [selected_groups, results_table] = ...
     compute_DF( ...
         selected_groups, ...
@@ -174,34 +185,4 @@ visualize_data( ...
     include_electroporated, ...
     results_table);
 
-
-
-%%
-[grouped_data_by_age, barplots] = barplots_by_type(selected_groups); % SCEs analysis required
-    %%
-corr_boxplots = corr_groups_boxplots_all(selected_groups); % correlation analysis required
-
-%%
-
-
-%%
-
-figs = plot_by_type_no_age(selected_groups);
-%%
-
-
-%%
-figs = RasterChange_around_SCEs(selected_groups);
-figs = FiringRateChange_around_SCEs(selected_groups);
-
-
-
-%%
 close all
-create_ppt_from_figs(selected_groups, daytime)
-
-%%
-which isempty
-
-%%
-

@@ -2,7 +2,8 @@ function [ ...
         selectedFolders, ...
         automatic_selection, ...
         selection_mode, ...
-        age_group ...
+        age_group, ...
+        treatment_status ...
     ] = ...
     select_folders( ...
         initial_folder, ...
@@ -56,6 +57,10 @@ function [ ...
 
     age_group = ...
         '';
+
+    % Traitement applicable uniquement au groupe FCD Adult.
+    treatment_status = ...
+        'non-treated';
 
 
     %==============================================================%
@@ -135,6 +140,33 @@ function [ ...
         end
 
 
+            % Pour FCD Adult uniquement : choix du traitement.
+            if strcmpi(lastFolderName, 'FCD') && ...
+                    strcmpi(age_group, 'Adult')
+
+                treatment_status = select_treatment_status();
+
+                if isempty(treatment_status)
+                    selectedFolders = {};
+                    selection_mode = '';
+                    age_group = '';
+                    return;
+                end
+            end
+
+            % Pour la sélection spécifique FCD Adult, ne conserver que
+            % "before" (non traités) ou "after" (traités) dans chaque date.
+            % Pour les autres groupes, conserver le comportement historique.
+            desired_subfolder = '';
+            if strcmpi(lastFolderName, 'FCD') && ...
+                    strcmpi(age_group, 'Adult')
+                if strcmpi(treatment_status, 'non-treated')
+                    desired_subfolder = 'before';
+                elseif strcmpi(treatment_status, 'treated')
+                    desired_subfolder = 'after';
+                end
+            end
+
             while true
 
                 selectedFolder = ...
@@ -157,7 +189,7 @@ function [ ...
                 selectedFolders = [ ...
                     selectedFolders, ...
                     process_folder( ...
-                        selectedFolder)]; %#ok<AGROW>
+                        selectedFolder, desired_subfolder)]; %#ok<AGROW>
 
 
                 anotherChoice = ...
@@ -209,16 +241,15 @@ function [ ...
                 %--------------------------------------------------%
                 % Select Development / Adult
                 %--------------------------------------------------%
-                age_group = ...
-                    questdlg( ...
-                        sprintf( ...
-                            'Select pre-selected group for %s:', ...
-                            upper(lastFolderName)), ...
-                        'Pre-selected Group', ...
-                        'Development', ...
-                        'Adult', ...
-                        'Cancel', ...
-                        'Development');
+                age_group = questdlg( ...
+                    sprintf( ...
+                        'Select pre-selected group for %s:', ...
+                        upper(lastFolderName)), ...
+                    'Pre-selected Group', ...
+                    'Development', ...
+                    'Adult', ...
+                    'Cancel', ...
+                    'Adult');
 
 
                 %--------------------------------------------------%
@@ -249,6 +280,23 @@ function [ ...
                     return;
                 end
 
+
+                %--------------------------------------------------%
+                % FCD Adult : treated / non-treated (default: non-treated)
+                %--------------------------------------------------%
+                if strcmpi(lastFolderName, 'FCD') && ...
+                        strcmpi(age_group, 'Adult')
+
+                    treatment_status = select_treatment_status();
+
+                    if isempty(treatment_status)
+                        selectedFolders = {};
+                        automatic_selection = false;
+                        selection_mode = '';
+                        age_group = '';
+                        return;
+                    end
+                end
 
                 %--------------------------------------------------%
                 % Determine non-electroporated / electroporated
@@ -285,8 +333,14 @@ function [ ...
                     get_folder_list( ...
                         folder_type, ...
                         lastFolderName, ...
-                        age_group);
+                        age_group, ...
+                        treatment_status);
 
+
+                if strcmpi(lastFolderName, 'FCD') && ...
+                        strcmpi(age_group, 'Adult')
+                    fprintf('[SELECT] Treatment: %s\n', treatment_status);
+                end
 
                 %--------------------------------------------------%
                 % Empty list
@@ -441,6 +495,29 @@ end
 % Helper Functions
 % =========================================================================%
 
+function treatment_status = select_treatment_status()
+%SELECT_TREATMENT_STATUS Ask only for FCD Adult.
+% The default choice is Non traités.
+
+    choice = questdlg( ...
+        'Les animaux FCD Adult sont-ils traités ?', ...
+        'FCD Adult - Traitement', ...
+        'Non traités', ...
+        'Traités', ...
+        'Cancel', ...
+        'Non traités');
+
+    switch choice
+        case 'Non traités'
+            treatment_status = 'non-treated';
+        case 'Traités'
+            treatment_status = 'treated';
+        otherwise
+            treatment_status = '';
+    end
+end
+
+
 function selectedFolders = ...
     process_folder_list( ...
         folder_names, ...
@@ -488,7 +565,12 @@ function folder_names = ...
     get_folder_list( ...
         type, ...
         lastFolderName, ...
-        age_group)
+        age_group, ...
+        treatment_status)
+
+    if nargin < 4 || isempty(treatment_status)
+        treatment_status = 'non-treated';
+    end
 
     folder_names = ...
         {};
@@ -715,6 +797,42 @@ function folder_names = ...
                 %==================================================%
                 case 'adult'
 
+                    % Les listes historiques restent celles des non traités.
+                    % Les traités disposent de listes indépendantes.
+                    if strcmpi(treatment_status, 'treated')
+                        switch lower(type)
+                            case 'non-electroporated'
+                                folder_names = {
+                                    % Ajouter les enregistrements FCD Adult
+                                    % traités, non électroporés ici :
+                                    % 'mtorXX\XXXX\JJ-MM-AAAA';
+                                };
+
+                            case 'electroporated'
+                                folder_names = {
+                                    % Ajouter les enregistrements FCD Adult
+                                    % traités, électroporés ici :
+                                    % 'mtorXX\XXXX\JJ-MM-AAAA';
+
+                                    'mtor46\2469\10-06-2026';
+                                    'mtor46\2469\15-06-2026';
+                                    'mtor46\2469\23-06-2026';
+
+                                    'mtor46\2470\11-06-2026';
+
+                                    'mtor46\2472\17-06-2026';
+                                    'mtor46\2472\23-06-2026';
+
+
+
+                                };
+
+                            otherwise
+                                folder_names = {};
+                        end
+                        return;
+                    end
+
                     switch lower(type)
 
                         %------------------------------------------%
@@ -739,7 +857,7 @@ function folder_names = ...
 
                                 'mtor31\1989\14-11-2025';
                                 'mtor31\1989\17-11-2025';
-                                'mtor31\1989\24-11-2025';
+                                'mtor31\1989\24-11-2025\TSeries-11242025-1312-gcamp-002'; % plusieurs TSeries à cette date
                                 'mtor31\1989\27-11-2025';
                                 'mtor31\1989\02-12-2025';
                                 'mtor31\1989\11-12-2025';
@@ -748,9 +866,9 @@ function folder_names = ...
                                 'mtor31\1989\16-01-2026';
                                 'mtor31\1989\21-01-2026';                                      
 
-                                'mtor31\1992\10-11-2025';
+                                'mtor31\1992\10-11-2025\TSeries-11102025-1209-gcamp-002';
                                 'mtor31\1992\14-11-2025';
-                                'mtor31\1992\26-11-2025';
+                                'mtor31\1992\26-11-2025\TSeries-11262025-1020-gcamp-001';
                                 'mtor31\1992\28-11-2025';
                                 'mtor31\1992\03-12-2025';
                                 'mtor31\1992\11-12-2025';
@@ -786,12 +904,14 @@ function folder_names = ...
                                 'mtor40\2314\20-02-2026';
                                 'mtor40\2314\25-02-2026';
 
-                                'mtor46\2469\03-06-2026';
-                                'mtor46\2469\10-06-2026\before';
-                                'mtor46\2469\15-06-2026\before';
-                                'mtor46\2469\19-05-2026';
+                                'mtor46\2469\03-06-2026\TSeries-06032026-1419-gcamp-001';
+                                'mtor46\2469\03-06-2026\TSeries-06032026-1419-gcamp-002'; % Données en double
+                                'mtor46\2469\10-06-2026\before\TSeries-06102026-0945-gcamp-002';
+                                'mtor46\2469\15-06-2026\ before\TSeries-06152026-1519-gcamp-002';
+                                'mtor46\2469\19-05-2026\TSeries-05192026-1214-gcamp-002';
                                 'mtor46\2469\23-06-2026\before';
-                                'mtor46\2469\26-05-2026';
+                                'mtor46\2469\26-05-2026\TSeries-05262026-1619-gcamp-002';
+                                'mtor46\2469\26-05-2026\TSeries-05262026-1619-gcamp-003';
 
                                 'mtor46\2470\04-06-2026';
                                 'mtor46\2470\11-06-2026\before';
@@ -826,7 +946,13 @@ end
 
 function processedFolders = ...
     process_folder( ...
-        folderPath)
+        folderPath, desired_subfolder)
+
+    % Argument facultatif : les listes pré-sélectionnées continuent à
+    % sélectionner before ET after lorsqu'ils existent.
+    if nargin < 2
+        desired_subfolder = '';
+    end
 
     processedFolders = ...
         {};
@@ -843,7 +969,7 @@ function processedFolders = ...
 
         processedFolders = ...
             resolve_before_after_for_date( ...
-                folderPath);
+                folderPath, desired_subfolder);
 
         return;
     end
@@ -914,7 +1040,7 @@ function processedFolders = ...
 
                 folders_to_add = ...
                     resolve_before_after_for_date( ...
-                        dateFolder);
+                        dateFolder, desired_subfolder);
 
 
                 processedFolders = [ ...
@@ -930,7 +1056,7 @@ function processedFolders = ...
 
             folders_to_add = ...
                 resolve_before_after_for_date( ...
-                    subFolderPath);
+                    subFolderPath, desired_subfolder);
 
 
             processedFolders = [ ...
@@ -1124,171 +1250,45 @@ end
 
 function processedFolders = ...
     resolve_before_after_for_date( ...
-        dateFolder)
+        dateFolder, desired_subfolder)
+%RESOLVE_BEFORE_AFTER_FOR_DATE Sélection des sous-dossiers d'une date.
+% En sélection spécifique FCD Adult :
+%   non-treated -> before uniquement, s'il existe ; sinon la date.
+%   treated     -> after uniquement, s'il existe ; sinon la date.
+% Sans filtre (listes pré-sélectionnées et autres groupes), conserver le
+% comportement précédent : before et after si présents, sinon la date.
 
-    processedFolders = ...
-        {};
-
-
-    beforeFolder = ...
-        fullfile( ...
-            dateFolder, ...
-            'before');
-
-
-    afterFolder = ...
-        fullfile( ...
-            dateFolder, ...
-            'after');
-
-
-    has_before = ...
-        isfolder( ...
-            beforeFolder);
-
-
-    has_after = ...
-        isfolder( ...
-            afterFolder);
-
-
-    %==============================================================%
-    % Aucun before / after
-    %==============================================================%
-    if ~has_before && ...
-            ~has_after
-
-        processedFolders{1} = ...
-            [dateFolder filesep];
-
-        return;
+    if nargin < 2
+        desired_subfolder = '';
     end
 
+    processedFolders = {};
 
-    %==============================================================%
-    % Uniquement BEFORE
-    %==============================================================%
-    if has_before && ...
-            ~has_after
+    % Filtre utilisé uniquement pour Specific Folders / FCD Adult.
+    if ~isempty(desired_subfolder)
+        targetFolder = fullfile(dateFolder, desired_subfolder);
 
-        choice = ...
-            questdlg( ...
-                sprintf( ...
-                    ['Le dossier sélectionné contient un sous-dossier "before".\n\n', ...
-                     '%s\n\n', ...
-                     'Quel dossier utiliser ?'], ...
-                    dateFolder), ...
-                'Before / Date', ...
-                'before', ...
-                'Date', ...
-                'Cancel', ...
-                'before');
-
-
-        switch choice
-
-            case 'before'
-
-                processedFolders{1} = ...
-                    [beforeFolder filesep];
-
-
-            case 'Date'
-
-                processedFolders{1} = ...
-                    [dateFolder filesep];
-
-
-            otherwise
-
-                processedFolders = ...
-                    {};
+        if isfolder(targetFolder)
+            processedFolders{1} = [targetFolder filesep];
+        else
+            processedFolders{1} = [dateFolder filesep];
         end
-
-
         return;
     end
 
+    % Comportement d'origine lorsqu'aucun filtre n'a été demandé.
+    beforeFolder = fullfile(dateFolder, 'before');
+    afterFolder  = fullfile(dateFolder, 'after');
 
-    %==============================================================%
-    % Uniquement AFTER
-    %==============================================================%
-    if ~has_before && ...
-            has_after
-
-        choice = ...
-            questdlg( ...
-                sprintf( ...
-                    ['Le dossier sélectionné contient un sous-dossier "after".\n\n', ...
-                     '%s\n\n', ...
-                     'Quel dossier utiliser ?'], ...
-                    dateFolder), ...
-                'After / Date', ...
-                'after', ...
-                'Date', ...
-                'Cancel', ...
-                'after');
-
-
-        switch choice
-
-            case 'after'
-
-                processedFolders{1} = ...
-                    [afterFolder filesep];
-
-
-            case 'Date'
-
-                processedFolders{1} = ...
-                    [dateFolder filesep];
-
-
-            otherwise
-
-                processedFolders = ...
-                    {};
-        end
-
-
-        return;
+    if isfolder(beforeFolder)
+        processedFolders{end + 1} = [beforeFolder filesep];
     end
 
+    if isfolder(afterFolder)
+        processedFolders{end + 1} = [afterFolder filesep];
+    end
 
-    %==============================================================%
-    % BEFORE + AFTER présents
-    %==============================================================%
-    choice = ...
-        questdlg( ...
-            sprintf( ...
-                ['Le dossier sélectionné contient "before" et "after".\n\n', ...
-                 '%s\n\n', ...
-                 'Quel dossier utiliser ?'], ...
-                dateFolder), ...
-            'Before / After', ...
-            'before', ...
-            'after', ...
-            'Cancel', ...
-            'after');
-
-
-    switch choice
-
-        case 'before'
-
-            processedFolders{1} = ...
-                [beforeFolder filesep];
-
-
-        case 'after'
-
-            processedFolders{1} = ...
-                [afterFolder filesep];
-
-
-        otherwise
-
-            processedFolders = ...
-                {};
+    if isempty(processedFolders)
+        processedFolders{1} = [dateFolder filesep];
     end
 end

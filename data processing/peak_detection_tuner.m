@@ -58,11 +58,26 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         auto_confirm_after_processing, ...
         isort_motion_saved, ...
         metrics_context, ...
-        metric_comments_saved)
+        metric_comments_saved, detection_mode, saved_detection_opts)
+    if nargin < 55 || isempty(saved_detection_opts), saved_detection_opts = struct(); end
+    saved_mode = 'prominence';
+    if isfield(saved_detection_opts,'detection_mode')
+        saved_mode = saved_detection_opts.detection_mode;
+    end
+    if nargin < 54 || isempty(detection_mode)
+        if viewer_mode, detection_mode = saved_mode; else, detection_mode = 'deconvolution'; end
+    end
+    detection_mode = char(string(detection_mode));
+    if ~any(strcmp(detection_mode,{'prominence','deconvolution'}))
+        error('Unknown detection_mode: %s',detection_mode);
+    end
+    mode_changed = viewer_mode && ~strcmp(detection_mode,saved_mode);
+    use_cascade = strcmp(detection_mode,'deconvolution');
     %==============================================================
     % Options
     %==============================================================
     opts = struct( ...
+        'detection_mode', detection_mode, ...
         'window_size_s',         120, ...
         'savgol_win_ms',         300, ...
         'savgol_poly',             3, ...
@@ -193,6 +208,26 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
                 'peak_detection_tuner:MissingViewerDF', ...
                 'Viewer : DF_sg sauvegarde est vide.');
         end
+        if mode_changed
+            assert(~isempty(DF_raw),'Changing detection mode requires saved raw DF/F.');
+            if use_cascade
+                opts = run_tuner_cascade(DF_raw,fs_plane,bad_segs,opts);
+                DF_sg = DF_raw;
+            else
+                DF_sg = savgol_transform(DF_raw,opts);
+            end
+            Raster = [];
+            Acttmp2 = [];
+            thresholds = [];
+        elseif use_cascade
+            opts.cascade_counts = saved_detection_opts.cascade_counts;
+            opts.cascade_model = saved_detection_opts.cascade_model;
+            opts.cascade_model_Hz = saved_detection_opts.cascade_model_Hz;
+            opts.cascade_input_Hz = saved_detection_opts.cascade_input_Hz;
+            assert(isequal(size(opts.cascade_counts),size(DF_raw)), ...
+                'Saved CASCADE counts and raw DF dimensions differ.');
+            DF_sg = DF_raw;
+        end
         nCells_full = ...
             size(DF_sg,1);
         %==========================================================
@@ -246,10 +281,12 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
                 bad_segs, ...
                 fs_plane, ...
                 window_size);
-        DF_sg = ...
-            savgol_transform( ...
-                DF_raw, ...
-                opts);
+        if use_cascade
+            DF_sg = DF_raw;
+            opts = run_tuner_cascade(DF_raw, fs_plane, bad_segs, opts);
+        else
+            DF_sg = savgol_transform(DF_raw, opts);
+        end
         noise_est = ...
             estimate_noise( ...
                 DF_raw);
@@ -391,7 +428,10 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     setappdata(fig, 'opts', opts);
     % Etat initial pour tester les modifications REELLES du Viewer :
     % deplacer un curseur puis revenir a sa valeur d'origine ne compte pas.
-    setappdata(fig, 'opts_initial', opts);
+    initial_opts = opts;
+    initial_opts.detection_mode = saved_mode;
+    if ~viewer_mode, initial_opts = opts; end
+    setappdata(fig, 'opts_initial', initial_opts);
     setappdata(fig,'suite2p_path',suite2p_path);
     setappdata(fig, 'selected_signal', selected_signal);
     % Tri de PRESENTATION uniquement. Le tri sauvegarde dans les resultats
@@ -444,7 +484,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     setappdata(fig,'recording_keep_metadata_commit',false);
     % A Viewer with no effective user edit cannot confirm merely because
     % it was opened. Only changed selection, parameters or Keep/Reject do.
-    setappdata(fig,'detection_params_modified',false);
+    setappdata(fig,'detection_params_modified',mode_changed);
     setappdata(fig,'viewer_changed_param_fields',{});
     %==============================================================
     % STATUTS DE SÉLECTION
@@ -699,6 +739,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
             false;
         rejected_ids = ...
             find(rejected_mask);
+        if mode_changed, rejected_ids = (1:nCells_view).'; end
         for cid = rejected_ids(:).'
             x_detect = ...
                 DF_sg(cid,:).';
@@ -724,7 +765,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
                     x_detect, ...
                     sigma, ...
                     opts, ...
-                    bad_segs);
+                    bad_segs, cid);
             Raster_view(cid,:) = ...
                 false;
             Acttmp2_view{cid} = ...
@@ -1134,15 +1175,25 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     setappdata(fig,'movie_cell_enabled',false);
     setappdata(fig,'movie_behavior_enabled',false);
     setappdata(fig,'movie_full_enabled',false);
-    % Cadence adaptative (jamais plus rapide que l'acquisition).
+    % Overlay optionnel : toutes les cellules de la population affichee.
+    % Par defaut, seul le contour de la cellule courante est dessine.
+    setappdata(fig,'movie_show_population_overlays',false);
+    setappdata(fig,'full_movie_popup_overlay_cache',[]);
+    % Cadence adaptative, avec acceleration possible jusqu'a 2x si
+    % le rendu suit, dans la limite du plafond de 60 images/s.
     % Le lecteur reduit son debit si la lecture TIFF / mise a jour des
     % deux films prend du temps ; aucune frame n'est sautee pour rattraper
     % une horloge reelle. Le temps global reste celui de l'acquisition.
     setappdata(fig,'movie_playback_fps_max',60);
-    % Vitesse demandee par l'utilisateur : 1 = vitesse source maximale,
-    % 0.1 = lecture dix fois plus lente. La regulation adaptative peut
-    % ralentir davantage si le rendu ne suit pas, mais jamais accelerer.
+    % Vitesse demandee par l'utilisateur : 1 = vitesse d'acquisition,
+    % 0.25 = quatre fois plus lent, 2 = deux fois plus rapide.
+    % La regulation adaptative peut ralentir si le rendu ne suit pas.
     setappdata(fig,'movie_playback_speed_factor',1);
+    % Moyennage temporel d'affichage des reg_tif (1x = brut).
+    % Applique une moyenne glissante des N dernieres frames calcium,
+    % sans decimation ni modification du temps global ou des analyses.
+    setappdata(fig,'movie_frame_average_factor',1);
+    setappdata(fig,'roi_movie_average_cache',[]);
     setappdata(fig,'movie_playback_adaptive',[]);
     setappdata(fig,'cell_navigation_debounce_timer',[]);
     setappdata(fig,'cell_navigation_pending_kind','');
@@ -1160,17 +1211,32 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         'Style','togglebutton', ...
         'String','Champ complet', ...
         'Units','normalized', ...
-        'Position',[0.020 0.18 0.34 0.66], ...
+        'Position',[0.020 0.50 0.34 0.43], ...
         'Value',0, ...
         'Tag','cb_movie_full', ...
         'TooltipString','Afficher / retirer le film calcique plein champ dans le pop-up', ...
         'Callback',@(src,~) movie_selection_changed(fig,src,'full'));
+    % Checkbox sous Champ complet : overlay des cellules de la population
+    % active (GCaMP, Electroporated ou Combined), sans filtrage keep/reject.
+    uicontrol( ...
+        'Parent',movie_controls_panel, ...
+        'Style','checkbox', ...
+        'String','Show overlays', ...
+        'Units','normalized', ...
+        'Position',[0.025 0.07 0.34 0.32], ...
+        'Value',0, ...
+        'FontSize',8, ...
+        'Tag','cb_movie_population_overlays', ...
+        'TooltipString', ...
+            ['Afficher les contours de toutes les cellules de la ' ...
+             'population choisie dans Champ complet (vert = GCaMP, bleu = electroporee)'], ...
+        'Callback',@(src,~) toggle_movie_population_overlays(fig,src));
     uicontrol( ...
         'Parent',movie_controls_panel, ...
         'Style','togglebutton', ...
         'String','Cellule', ...
         'Units','normalized', ...
-        'Position',[0.365 0.18 0.23 0.66], ...
+        'Position',[0.365 0.50 0.23 0.43], ...
         'Value',0, ...
         'Tag','cb_movie_cell', ...
         'TooltipString','Afficher / retirer le film calcique zoome dans le pop-up', ...
@@ -1180,7 +1246,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         'Style','togglebutton', ...
         'String','Comportement', ...
         'Units','normalized', ...
-        'Position',[0.600 0.18 0.38 0.66], ...
+        'Position',[0.600 0.50 0.38 0.43], ...
         'Value',0, ...
         'Tag','cb_movie_behavior', ...
         'TooltipString','Afficher / retirer le film comportemental dans le pop-up', ...
@@ -1254,7 +1320,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         'Style','pushbutton', ...
         'String','Motion modulation', ...
         'Units','normalized', ...
-        'Position',[0.01 0.08 0.40 0.38], ...
+        'Position',[0.01 0.08 0.38 0.38], ...
         'FontWeight','bold', ...
         'FontSize',8.5, ...
         'Enable',on_off(metrics_available), ...
@@ -1266,7 +1332,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         'Style','pushbutton', ...
         'String','SCEs', ...
         'Units','normalized', ...
-        'Position',[0.42 0.08 0.23 0.38], ...
+        'Position',[0.40 0.08 0.17 0.38], ...
         'FontWeight','bold', ...
         'FontSize',8.5, ...
         'Enable',on_off(metrics_available), ...
@@ -1278,13 +1344,29 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         'Style','pushbutton', ...
         'String','Clusters', ...
         'Units','normalized', ...
-        'Position',[0.66 0.08 0.33 0.38], ...
+        'Position',[0.58 0.08 0.20 0.38], ...
         'FontWeight','bold', ...
         'FontSize',8.5, ...
         'Enable',on_off(metrics_available), ...
         'Tag','btn_measure_clusters', ...
         'Callback',@(src,~) run_tuner_measure_from_button( ...
             fig,src,'clusters'));
+    % PSTH : bouton autonome, utilise les pics du plan et les stimulations
+    % globales, sans modifier le traitement ni les metriques sauvegardees.
+    setappdata(fig,'psth_figure',[]);
+    uicontrol( ...
+        'Parent',measure_panel, ...
+        'Style','pushbutton', ...
+        'String','PSTH', ...
+        'Units','normalized', ...
+        'Position',[0.79 0.08 0.20 0.38], ...
+        'FontWeight','bold', ...
+        'FontSize',8.5, ...
+        'Enable',on_off(~isempty(stim_frames_global)), ...
+        'Tag','btn_measure_psth', ...
+        'TooltipString', ...
+            'Carte de pics par bin autour des stimulations whiskers', ...
+        'Callback',@(~,~) show_tuner_psth_figure(fig));
     % Les paramètres de détection gardent leur disposition verticale
     % pleine largeur. L'encadré Mesure peut être temporairement recouvert
     % quand les paramètres sont affichés.
@@ -1325,6 +1407,11 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         opts.savgol_win_ms, ...
         [0.05 0.340 0.90 0.028]);
     set_detection_parameters_visibility(fig,false);
+    if use_cascade
+        set(findobj(fig,'Tag','btn_toggle_detection_parameters'), ...
+            'Style','text','Callback',[],'String',sprintf('CASCADE | %.3g Hz -> %g Hz', ...
+            fs_plane,opts.cascade_model_Hz),'TooltipString',opts.cascade_model);
+    end
     %==============================================================
     % REINITIALISER LES PARAMETRES DE DETECTION
     %==============================================================
@@ -1451,10 +1538,16 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         'FontWeight','bold', ...
         'BackgroundColor',[0.94 0.94 0.94], ...
         'Tag','panel_raster_mean');
+    cell_position = [0.265 0.355 0.71 0.225];
+    lower_position = [0.265 0.055 0.71 0.270];
+    if use_cascade
+        cell_position = [0.265 0.255 0.71 0.325];
+        lower_position = [0.265 0.055 0.71 0.170];
+    end
     panel_cell = uipanel( ...
         'Parent',fig, ...
         'Units','normalized', ...
-        'Position',[0.265 0.355 0.71 0.225], ...
+        'Position',cell_position, ...
         'Title','Cellule individuelle', ...
         'FontWeight','bold', ...
         'BackgroundColor',[0.94 0.94 0.94], ...
@@ -1462,7 +1555,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     panel_lower = uipanel( ...
         'Parent',fig, ...
         'Units','normalized', ...
-        'Position',[0.265 0.055 0.71 0.270], ...
+        'Position',lower_position, ...
         'Title','Sous-graphes', ...
         'FontWeight','bold', ...
         'BackgroundColor',[0.94 0.94 0.94], ...
@@ -1534,6 +1627,14 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     pos_f0     = [0.035 0.72 0.700 0.17];
     pos_motion = [0.035 0.41 0.700 0.17];
     pos_dev    = [0.035 0.10 0.700 0.17];
+    f0_parent = panel_lower;
+    if use_cascade
+        f0_parent = panel_cell;
+        pos_trace = [0.035 0.48 0.700 0.42];
+        pos_f0 = [0.035 0.20 0.700 0.19];
+        pos_motion = [0.035 0.59 0.700 0.28];
+        pos_dev = [0.035 0.13 0.700 0.28];
+    end
     ax1 = ...
         axes( ...
             'Parent', panel_cell, ...
@@ -1558,12 +1659,17 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     hold(ax1,'on');
     axF0 = ...
         axes( ...
-            'Parent', panel_lower, ...
+            'Parent', f0_parent, ...
             'Units','normalized', ...
             'Position', pos_f0);
     box(axF0,'on');
-    ylabel(axF0,'F0');
-    set(axF0,'XTickLabel',[]);
+    if use_cascade
+        ylabel(axF0,'PA / image');
+        xlabel(axF0,'Time (s)');
+    else
+        ylabel(axF0,'F0');
+    end
+    if ~use_cascade, set(axF0,'XTickLabel',[]); end
     hold(axF0,'on');
     axDev = ...
         axes( ...
@@ -1700,6 +1806,23 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         setappdata(fig,'axViewerROI',[]);
     end
     setappdata(fig,'axROI',axROI);
+    % Accumuler les traces DF/F dans une figure independante, sans modifier
+    % la selection des cellules ni le contenu du tuner.
+    % Petit bouton en bas a droite de la trace (sous l'axe X), sans
+    % recouvrir les donnees ni l'image ROI situee plus a droite.
+    setappdata(fig,'cell_trace_list_figure',[]);
+    uicontrol( ...
+        'Parent',panel_cell, ...
+        'Style','pushbutton', ...
+        'String','Ajouter trace à la liste', ...
+        'Units','normalized', ...
+        'Position',[0.555 0.018 0.180 0.082], ...
+        'FontSize',8, ...
+        'FontWeight','bold', ...
+        'Tag','btn_add_cell_trace_to_list', ...
+        'TooltipString', ...
+        'Ajouter la trace de la cellule courante sous les precedentes', ...
+        'Callback',@(~,~) add_current_cell_trace_to_list(fig));
     % Aucun film comportemental n'est affiche dans le tuner principal.
     setappdata(fig,'axBehavior',[]);
     setappdata(fig,'roi_movie_visible',false);
@@ -1766,24 +1889,6 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     setappdata(fig,'shared_cursor_drag_source_ax',[]);
     setappdata(fig,'shared_cursor_old_motion_fcn',[]);
     setappdata(fig,'shared_cursor_old_up_fcn',[]);
-    % La fleche et le curseur sont des uicontrols (hors des axes).
-    % Recalculer leur position ET l'echelle du curseur apres un zoom Y,
-    % un changement d'orientation ou de geometrie des axes. Aucun de ces
-    % callbacks ne modifie XLim/YLim ni la cellule selectionnee.
-    raster_arrow_listeners = [ ...
-        addlistener(axRaster,'YLim','PostSet', ...
-            @(~,~) sync_raster_zoom_navigation(fig)), ...
-        addlistener(axRaster,'XLim','PostSet', ...
-            @(~,~) sync_raster_zoom_navigation(fig)), ...
-        addlistener(axRaster,'Position','PostSet', ...
-            @(~,~) sync_raster_zoom_navigation(fig)), ...
-        addlistener(axRaster,'YDir','PostSet', ...
-            @(~,~) sync_raster_zoom_navigation(fig))];
-    setappdata(fig,'raster_arrow_listeners',raster_arrow_listeners);
-    % Apres chaque redimensionnement (notamment la maximisation),
-    % recalculer ENSEMBLE le slider raster et la fleche noire a partir de
-    % la geometrie finale des panneaux/axes.
-    set(fig,'SizeChangedFcn',@(~,~) sync_raster_navigation_after_resize(fig));
     roi_movie_available = ...
         ~isempty(suite2p_path) && ...
         isfolder(fullfile(char(string(suite2p_path)),'reg_tif'));
@@ -1941,7 +2046,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     % Yellow stimulation bands on every temporal axis, including raster.
     refresh_stim_patches(fig);
     linked_axes = [ax1 axF0 axDev axMotion axRaster];
-    linkaxes(linked_axes,'x');
+    setappdata(fig,'time_axis_link',linkprop(linked_axes,'XLim'));
     %==============================================================
     % PEAK COUNTS
     %==============================================================
@@ -2040,6 +2145,24 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     drawnow;
     pause(0.05);
     drawnow;
+    % La fleche et le curseur sont des uicontrols (hors des axes).
+    % Recalculer leur position ET l'echelle du curseur apres un zoom Y,
+    % un changement d'orientation ou de geometrie des axes. Aucun de ces
+    % callbacks ne modifie XLim/YLim ni la cellule selectionnee.
+    raster_arrow_listeners = [ ...
+        addlistener(axRaster,'YLim','PostSet', ...
+            @(~,~) sync_raster_zoom_navigation(fig)), ...
+        addlistener(axRaster,'XLim','PostSet', ...
+            @(~,~) sync_raster_zoom_navigation(fig)), ...
+        addlistener(axRaster,'Position','PostSet', ...
+            @(~,~) sync_raster_zoom_navigation(fig)), ...
+        addlistener(axRaster,'YDir','PostSet', ...
+            @(~,~) sync_raster_zoom_navigation(fig))];
+    setappdata(fig,'raster_arrow_listeners',raster_arrow_listeners);
+    % Apres chaque redimensionnement (notamment la maximisation),
+    % recalculer ENSEMBLE le slider raster et la fleche noire a partir de
+    % la geometrie finale des panneaux/axes.
+    set(fig,'SizeChangedFcn',@(~,~) sync_raster_navigation_after_resize(fig));
     sync_raster_cell_navigation(fig);
     %==============================================================
     % AUTO-CONFIRM APRES CLEAR OUTPUTS
@@ -2233,6 +2356,12 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
             close_tuner_metrics_figure(fig,hMetrics);
         end
     end
+    if ishghandle(fig) && isappdata(fig,'psth_figure')
+        hPSTH = getappdata(fig,'psth_figure');
+        if ~isempty(hPSTH) && isgraphics(hPSTH,'figure')
+            close_tuner_psth_figure(fig,hPSTH);
+        end
+    end
     close_full_movie_popup(fig,[]);
     close_roi_movie_reader(fig);
     if ishghandle(fig)
@@ -2364,6 +2493,8 @@ function select_population_toggle( ...
     % Le raster reste dans le referentiel Combined (IDs originaux).
     refresh_selection_order(fig);
     refresh_peak_raster(fig);
+    % Si le popup est deja ouvert, rafraichir les contours sans relire le TIFF.
+    refresh_full_movie_popup_outlines(fig);
     drawnow;
 end
 function toggle_show_rejected_cells(fig,src)
@@ -2578,6 +2709,36 @@ function opts = convert_opts_ms_to_frames(opts, fs_plane)
     end
     opts.savgol_win = sg;
 end
+function F = get_tuner_raw_fluorescence(fig)
+    F = getappdata(fig,'F_raw');
+    if isa(F,'function_handle')
+        F = F();
+        setappdata(fig,'F_raw',F);
+    end
+end
+function opts = run_tuner_cascade(DF_raw, fs_plane, bad_segs, opts)
+    validateattributes(fs_plane,{'numeric'},{'scalar','real','finite','positive'});
+    bad_mask = make_bad_mask_from_segments(bad_segs,size(DF_raw,2));
+    folder = fullfile(fileparts(mfilename('fullpath')),'cascade');
+    original_path = path;
+    restore_path = onCleanup(@() path(original_path));
+    addpath(folder);
+    source = [tempname '.mat'];
+    target = [tempname '.mat'];
+    cleanup = onCleanup(@() delete_tuner_inputs(source,target));
+    save(source,'DF_raw','fs_plane','bad_mask','-v7');
+    [status,msg] = cascade_commande(opts,fullfile(folder,'cascade_tuner.py'),source,target);
+    if status ~= 0, error('CascadeTorch failed: %s',msg); end
+    result = load(target);
+    opts.cascade_counts = result.counts;
+    opts.cascade_model = strtrim(result.model);
+    opts.cascade_model_Hz = result.model_rate;
+    opts.cascade_input_Hz = fs_plane;
+end
+function delete_tuner_inputs(source,target)
+    if isfile(source), delete(source); end
+    if isfile(target), delete(target); end
+end
 function DF_sg = savgol_transform(DF, opts)
     sg_win  = opts.savgol_win;
     sg_poly = opts.savgol_poly;
@@ -2610,7 +2771,7 @@ function DF_sg = savgol_transform(DF, opts)
         end
     end
 end
-function out = detect_peaks_cell_core(x, sigma, opts, bad_segs)
+function out = detect_peaks_cell_core(x, sigma, opts, bad_segs, cid)
     if nargin < 4
         bad_segs = [];
     end
@@ -2618,6 +2779,11 @@ function out = detect_peaks_cell_core(x, sigma, opts, bad_segs)
         'threshold', NaN, ...
         'bad_mask', [], ...
         'locs_raw', []);
+    if strcmp(opts.detection_mode,'deconvolution')
+        out.locs_raw = find(opts.cascade_counts(cid,:));
+        out.locs_raw = out.locs_raw(:);
+        return;
+    end
     if isempty(x)
         return;
     end
@@ -2715,7 +2881,7 @@ function [A, SNR, score, cells_sorted_by_quality, quality_min, quality_max, qual
         if isempty(x_detect) || all(~isfinite(x_detect))
             continue;
         end
-        out = detect_peaks_cell_core(x_detect, sigma, opts, bad_segs);
+        out = detect_peaks_cell_core(x_detect, sigma, opts, bad_segs, cid);
         if isempty(out.locs_raw)
             continue;
         end
@@ -2871,7 +3037,7 @@ function auto_detect_and_add(fig)
     if ~isfinite(sigma) || sigma <= 0
         sigma = eps;
     end
-    out = detect_peaks_cell_core(x, sigma, opts, bad_segs);
+    out = detect_peaks_cell_core(x, sigma, opts, bad_segs, cid);
     setappdata(fig,'auto_peaks', out.locs_raw);
     setappdata(fig,'seuil_detection_last', out.threshold);
     refresh_data(fig);
@@ -2900,7 +3066,7 @@ function recompute_n_peaks_all(fig)
         if ~isfinite(sigma) || sigma <= 0
             sigma = eps;
         end
-        out = detect_peaks_cell_core(x, sigma, opts, bad_segs);
+        out = detect_peaks_cell_core(x, sigma, opts, bad_segs, cid);
         peaks_all{cid} = out.locs_raw;
         thresholds_all(cid) = out.threshold;
         n_peaks_all(cid) = numel(out.locs_raw);
@@ -3019,7 +3185,7 @@ function [invalid_cells, valid_cells, DF, F0, noise_est, ...
                 x, ...
                 sigma, ...
                 opts, ...
-                bad_segs);
+                bad_segs, cid);
         Acttmp2_all{cid} = ...
             out.locs_raw;
         thresholds_all(cid) = ...
@@ -3169,7 +3335,9 @@ function update_current_cell(fig, idx_slider)
     % Ne pas attendre un clic sur le slider raster pour rafraichir son
     % thumb et la fleche noire.
     sync_raster_cell_navigation(fig);
+    refresh_full_movie_popup_outlines(fig);
     refresh_tuner_metrics_figure(fig);
+    update_psth_current_cell_highlight(fig);
 end
 function next_cell(fig)
     if ~isappdata(fig,'current_rank')
@@ -3640,12 +3808,14 @@ function refresh_selection_order(fig)
     %==========================================================
     auto_detect_and_add(fig);
     sync_raster_cell_navigation(fig);
+    update_psth_current_cell_highlight(fig);
 end
 function update_empty_navigation(fig)
     setappdata(fig,'order_cells',[]);
     setappdata(fig,'cell_id',[]);
     setappdata(fig,'current_rank',[]);
     setappdata(fig,'nav_rank',[]);
+    update_psth_current_cell_highlight(fig);
     % Pas de cellule courante : retirer le marqueur a droite du raster.
     update_current_cell_raster_arrow(fig);
     pause_behavior_movie(fig);
@@ -3842,6 +4012,23 @@ function goto_cell_by_identifier(fig,hEdit,kind)
             end
         otherwise
             return;
+    end
+    select_combined_cell_in_tuner(fig,cid);
+end
+
+function select_combined_cell_in_tuner(fig,cid)
+    % Navigation commune pour la saisie d'un ID et le clic sur le film.
+    % Toujours utiliser les IDs originaux Combined. Les cellules exclues
+    % restent accessibles sans changer leur statut de selection.
+    if isempty(fig) || ~ishghandle(fig) || ...
+            ~isappdata(fig,'DF_sg') || ~isscalar(cid) || ...
+            ~isnumeric(cid) || ~isfinite(cid)
+        return;
+    end
+    nCells = size(getappdata(fig,'DF_sg'),1);
+    cid = round(double(cid));
+    if cid<1 || cid>nCells
+        return;
     end
     % Si la cible n'appartient pas au filtre de population courant,
     % basculer automatiquement en Combined. Cela ne modifie aucune
@@ -4090,7 +4277,7 @@ function modified = viewer_has_pending_changes(fig)
     params_changed = ~isempty(changed_fields);
     setappdata(fig,'detection_params_modified',params_changed);
     setappdata(fig,'peak_sort_df_changed', ...
-        any(ismember(changed_fields,{'window_size_s','savgol_win_ms','savgol_poly'})));
+        any(ismember(changed_fields,{'detection_mode','window_size_s','savgol_win_ms','savgol_poly'})));
     recording_changed = ~isequal( ...
         normalize_recording_keep(getappdata(fig,'recording_keep')), ...
         normalize_recording_keep(getappdata(fig,'recording_keep_initial')));
@@ -4689,6 +4876,302 @@ function edit_peak_detection_comment(fig)
     update_population_action_buttons(fig);
     drawnow;
 end
+%% ===================== LISTE DES TRACES INDIVIDUELLES =====================
+function add_current_cell_trace_to_list(tuner_fig)
+    % Le bouton capture un instantane de la trace actuellement affichee.
+    % Les ajouts suivants n'alterent pas les traces deja memorisees.
+    if isempty(tuner_fig) || ~ishghandle(tuner_fig) || ...
+            ~isappdata(tuner_fig,'cell_id') || ...
+            ~isappdata(tuner_fig,'DF_sg')
+        return;
+    end
+    cid = getappdata(tuner_fig,'cell_id');
+    DF = getappdata(tuner_fig,'DF_sg');
+    if isempty(cid) || ~isscalar(cid) || ~isfinite(cid) || ...
+            cid ~= round(cid) || cid < 1 || cid > size(DF,1)
+        return;
+    end
+    fs_plane = getappdata(tuner_fig,'fs_plane');
+    fs_motion = getappdata(tuner_fig,'fs_motion');
+    plane = getappdata(tuner_fig,'plane');
+    if isempty(fs_plane) || ~isfinite(fs_plane) || fs_plane <= 0 || ...
+            isempty(fs_motion) || ~isfinite(fs_motion) || fs_motion <= 0
+        return;
+    end
+    opts = getappdata(tuner_fig,'opts');
+    x = tuner_display_trace(DF(cid,:),opts);
+    if strcmp(opts.detection_mode,'deconvolution')
+        [~,event_frames,event_counts] = find(opts.cascade_counts(cid,:));
+        event_label = 'PA / image';
+    else
+        event_frames = getappdata(tuner_fig,'auto_peaks');
+        event_counts = ones(size(event_frames));
+        event_label = 'Pics';
+    end
+    t = (plane-1)/fs_motion + (0:numel(x)-1)/fs_plane;
+    if isempty(x), return; end
+
+    threshold = NaN;
+    if isappdata(tuner_fig,'seuil_detection_last')
+        value = getappdata(tuner_fig,'seuil_detection_last');
+        if isnumeric(value) && isscalar(value) && isfinite(value)
+            threshold = double(value);
+        end
+    end
+
+    is_electroporated = false;
+    ep = getappdata(tuner_fig,'electroporated_indices');
+    if ~isempty(ep)
+        is_electroporated = any(double(ep(:)) == cid);
+    end
+    if is_electroporated
+        cell_type_label = 'Electroporated';
+        label_color = [0.10 0.30 0.90];
+    else
+        cell_type_label = 'GCaMP';
+        label_color = [0.05 0.55 0.15];
+    end
+    iscell_label = '';
+    if isappdata(tuner_fig,'iscell_idx_display')
+        ids = getappdata(tuner_fig,'iscell_idx_display');
+        if cid <= numel(ids) && isfinite(ids(cid))
+            iscell_label = sprintf(' | iscell %d',round(ids(cid))-1);
+        end
+    end
+    label = sprintf('Cellule Combined %d%s | %s', ...
+        cid,iscell_label,cell_type_label);
+    % La normalisation ne concerne QUE la figure de comparaison :
+    % les traces DF/F originales, le tuner et la detection restent intacts.
+    % Une amplitude positive maximale correspond a 1 pour chaque cellule.
+    finite_x = x(isfinite(x));
+    if isempty(finite_x)
+        norm_factor = 1;
+        norm_min = 0;
+    else
+        norm_factor = max(finite_x);
+        if ~isfinite(norm_factor) || norm_factor <= 0
+            % Repli pour une trace sans pic positif.
+            norm_factor = max(abs(finite_x));
+        end
+        if ~isfinite(norm_factor) || norm_factor <= 0
+            norm_factor = 1;
+        end
+        norm_min = min(finite_x) / norm_factor;
+    end
+    source_ax = getappdata(tuner_fig,'ax1');
+    x_range = [t(1) max(t(end),t(1)+1/fs_plane)];
+    if ~isempty(source_ax) && isgraphics(source_ax,'axes')
+        x_range = xlim(source_ax);
+    end
+    bad_segs = getappdata(tuner_fig,'bad_segs_time');
+    stim_segs = getappdata(tuner_fig,'stim_segs_time');
+    item = struct('cell_id',cid,'label',label,'label_color',label_color, ...
+        't',t,'x',x,'threshold',threshold, ...
+        'event_frames',event_frames,'event_counts',event_counts,'event_label',event_label, ...
+        'norm_factor',norm_factor,'norm_min',norm_min, ...
+        'bad_segs',bad_segs,'stim_segs',stim_segs, ...
+        'source_xlim',x_range);
+
+    list_fig = getappdata(tuner_fig,'cell_trace_list_figure');
+    if isempty(list_fig) || ~isgraphics(list_fig,'figure')
+        scr = get(groot,'ScreenSize');
+        % Fenetre horizontale large mais plus compacte verticalement.
+        % Largeur inchangee (~88 %% de l'ecran, max. 1800 px).
+        % Hauteur reduite (~45 %% de l'ecran, entre 320 et 480 px) ;
+        % la liste reste defilable pour garder les traces lisibles.
+        fw = min(1800,max(600,round(0.88*scr(3))));
+        fh = min(480,max(320,round(0.45*scr(4))));
+        list_fig = figure( ...
+            'Name','Liste des traces individuelles', ...
+            'NumberTitle','off','Color',[0.97 0.97 0.98], ...
+            'Units','pixels', ...
+            'Position',[max(1,scr(1)+(scr(3)-fw)/2) ...
+                        max(1,scr(2)+(scr(4)-fh)/2) fw fh], ...
+            'Tag','fig_cell_trace_list');
+        % La liste reste au premier plan lorsque le tuner reprend le focus.
+        % Fenetre non modale : les cellules restent navigables dans le tuner.
+        set_secondary_figure_always_on_top(list_fig,true);
+        trace_panel = uipanel( ...
+            'Parent',list_fig,'Units','normalized', ...
+            'Position',[0.025 0.065 0.915 0.855], ...
+            'BorderType','none','BackgroundColor',[1 1 1], ...
+            'Tag','panel_added_cell_traces');
+        uicontrol( ...
+            'Parent',list_fig,'Style','text', ...
+            'Units','normalized','Position',[0.035 0.932 0.88 0.045], ...
+            'String','Traces ajoutées : 0', ...
+            'HorizontalAlignment','left','FontWeight','bold', ...
+            'FontSize',11,'BackgroundColor',[0.97 0.97 0.98], ...
+            'Tag','txt_added_cell_trace_count');
+        uicontrol( ...
+            'Parent',list_fig,'Style','slider', ...
+            'Units','normalized','Position',[0.949 0.070 0.025 0.850], ...
+            'Min',1,'Max',2,'Value',2,'Enable','off', ...
+            'Tag','slider_added_cell_traces', ...
+            'TooltipString','Defiler dans la liste des traces', ...
+            'Callback',@(src,~) scroll_cell_trace_list(list_fig,src));
+        setappdata(list_fig,'cell_trace_list_items',item([]));
+        setappdata(list_fig,'cell_trace_list_first',1);
+        setappdata(list_fig,'cell_trace_list_xlim',x_range);
+        setappdata(list_fig,'cell_trace_list_redrawing',false);
+        set(list_fig,'SizeChangedFcn', ...
+            @(src,~) refresh_cell_trace_list(src,false));
+        setappdata(tuner_fig,'cell_trace_list_figure',list_fig);
+    end
+    items = getappdata(list_fig,'cell_trace_list_items');
+    items(end+1) = item;
+    setappdata(list_fig,'cell_trace_list_items',items);
+    % Afficher automatiquement la derniere trace en bas de la liste.
+    refresh_cell_trace_list(list_fig,true);
+    figure(list_fig);
+    % Reappliquer aussi lorsque la liste existante est reutilisee.
+    set_secondary_figure_always_on_top(list_fig,true);
+end
+
+function scroll_cell_trace_list(list_fig,slider)
+    if isempty(list_fig) || ~isgraphics(list_fig,'figure'), return; end
+    items = getappdata(list_fig,'cell_trace_list_items');
+    panel = findobj(list_fig,'Tag','panel_added_cell_traces');
+    if isempty(items) || isempty(panel), return; end
+    panel_pos = getpixelposition(panel);
+    n_visible = min(numel(items),max(1,floor(panel_pos(4)/165)));
+    max_first = max(1,numel(items)-n_visible+1);
+    first = max_first-round(get(slider,'Value'))+1;
+    setappdata(list_fig,'cell_trace_list_first',max(1,min(max_first,first)));
+    refresh_cell_trace_list(list_fig,false);
+end
+
+function refresh_cell_trace_list(list_fig,show_latest)
+    if ~isgraphics(list_fig,'figure') || ...
+            (isappdata(list_fig,'cell_trace_list_redrawing') && ...
+             getappdata(list_fig,'cell_trace_list_redrawing'))
+        return;
+    end
+    items = getappdata(list_fig,'cell_trace_list_items');
+    panel = findobj(list_fig,'Tag','panel_added_cell_traces');
+    if isempty(items) || isempty(panel) || ~isgraphics(panel), return; end
+    setappdata(list_fig,'cell_trace_list_redrawing',true);
+    cleanup = onCleanup(@() setappdata_if_valid( ...
+        list_fig,'cell_trace_list_redrawing',false)); %#ok<NASGU>
+    old_axes = findall(panel,'Type','axes');
+    x_range = getappdata(list_fig,'cell_trace_list_xlim');
+    if ~isempty(old_axes) && isgraphics(old_axes(1),'axes')
+        old_range = xlim(old_axes(1));
+        if numel(old_range) == 2 && all(isfinite(old_range)) && ...
+                old_range(2) > old_range(1)
+            x_range = old_range;
+        end
+    end
+    delete(old_axes);
+    setappdata(list_fig,'cell_trace_list_xlim',x_range);
+
+    panel_pos = getpixelposition(panel);
+    n_total = numel(items);
+    n_visible = min(n_total,max(1,floor(panel_pos(4)/165)));
+    max_first = max(1,n_total-n_visible+1);
+    if show_latest
+        first = max_first;
+    else
+        first = getappdata(list_fig,'cell_trace_list_first');
+        if isempty(first), first = 1; end
+        first = max(1,min(max_first,round(first)));
+    end
+    setappdata(list_fig,'cell_trace_list_first',first);
+    slider = findobj(list_fig,'Tag','slider_added_cell_traces');
+    if ~isempty(slider) && isgraphics(slider)
+        if max_first > 1
+            set(slider,'Min',1,'Max',max_first, ...
+                'Value',max_first-first+1, ...
+                'SliderStep',[1/(max_first-1) min(1,3/(max_first-1))], ...
+                'Enable','on');
+        else
+            set(slider,'Min',1,'Max',2,'Value',2,'Enable','off');
+        end
+    end
+    lbl = findobj(list_fig,'Tag','txt_added_cell_trace_count');
+    if ~isempty(lbl) && isgraphics(lbl)
+        set(lbl,'String',sprintf( ...
+            'Traces ajoutées : %d  |  Max = 1 par cellule (normalisé)',n_total));
+    end
+    % Meme echelle verticale pour TOUTES les traces, y compris lorsque
+    % la liste est defilee : pic maximal normalise a 1 pour chaque cellule.
+    % Etendre seulement le bas si une trace possede des creux negatifs.
+    norm_lows = [items.norm_min];
+    norm_lows = norm_lows(isfinite(norm_lows));
+    shared_ymin = -0.15;
+    if ~isempty(norm_lows)
+        shared_ymin = min(shared_ymin,min(norm_lows)-0.05);
+    end
+    shared_ylim = [shared_ymin 1.12];
+    row_h = panel_pos(4)/n_visible;
+    h_axes = gobjects(2,n_visible);
+    for j = 1:n_visible
+        k = first+j-1;
+        item = items(k);
+        bottom = panel_pos(4)-j*row_h;
+        width = max(60,panel_pos(3)-88);
+        event_height = max(18,round(0.19*row_h));
+        trace_bottom = 36 + event_height + 8;
+        h_ax = axes('Parent',panel,'Units','pixels', ...
+            'Position',[66 bottom+trace_bottom width max(24,row_h-trace_bottom-25)], ...
+            'Box','on','FontSize',9, ...
+            'Tag','ax_added_cell_trace');
+        h_axes(1,j) = h_ax;
+        y_norm = item.x / item.norm_factor;
+        plot(h_ax,item.t,y_norm,'k-','LineWidth',0.9);
+        hold(h_ax,'on');
+        if isfinite(item.threshold)
+            plot(h_ax,[item.t(1) item.t(end)], ...
+                [item.threshold item.threshold]/item.norm_factor,':', ...
+                'Color',[0.7 0.1 0.1],'LineWidth',1);
+        end
+        ylabel(h_ax,'\DeltaF/F norm.');
+        title(h_ax,sprintf('%d. %s',k,item.label), ...
+            'Interpreter','none','Color',item.label_color, ...
+            'FontSize',10,'FontWeight','bold');
+        set(h_ax,'XTickLabel',[]);
+        events_ax = axes('Parent',panel,'Units','pixels', ...
+            'Position',[66 bottom+36 width event_height], ...
+            'Box','on','FontSize',8,'Tag','ax_added_cell_events');
+        h_axes(2,j) = events_ax;
+        if ~isempty(item.event_frames)
+            stem(events_ax,item.t(item.event_frames),item.event_counts, ...
+                'Marker','none','Color',[0.12 0.30 0.55]);
+        end
+        top = max([1; item.event_counts(:)]);
+        ylim(events_ax,[0 top*1.1]);
+        set(events_ax,'YTick',[0 top]);
+        ylabel(events_ax,item.event_label);
+        if j == n_visible
+            xlabel(events_ax,'Time (s)');
+        else
+            set(events_ax,'XTickLabel',[]);
+        end
+        % Meme maximum et meme echelle Y sur chaque sous-graphe.
+        ylim(h_ax,shared_ylim);
+        set(h_ax,'YTick',[0 0.5 1]);
+        % Conserver les bandes d'artefacts et de stimulation, comme dans
+        % la trace source, sans perturber l'echelle temporelle.
+        if ~isempty(item.stim_segs)
+            h_stim = create_stim_patch(h_ax,item.stim_segs);
+            if ~isempty(h_stim) && isgraphics(h_stim)
+                uistack(h_stim,'bottom');
+            end
+        end
+        if ~isempty(item.bad_segs)
+            create_badframe_patch(h_ax,item.bad_segs);
+        end
+        hold(h_ax,'off');
+    end
+    if numel(h_axes)>1
+        linkaxes(h_axes(:),'x');
+    end
+    if numel(x_range)==2 && all(isfinite(x_range)) && ...
+            x_range(2)>x_range(1)
+        xlim(h_axes(1),x_range);
+    end
+end
+
 %% ===================== GUI DISPLAY =====================
 function refresh_data(fig)
     DF      = getappdata(fig,'DF_sg');
@@ -4746,8 +5229,9 @@ function refresh_data(fig)
     %==============================================================
     % TRACE DF
     %==============================================================
-    x = DF(cell_id,:);
-    x = x(:).';
+    opts = getappdata(fig,'opts');
+    use_cascade = strcmp(opts.detection_mode,'deconvolution');
+    x = tuner_display_trace(DF(cell_id,:),opts);
     T = numel(x);
     fs_plane = ...
         getappdata(fig,'fs_plane');
@@ -4774,13 +5258,18 @@ function refresh_data(fig)
         x, ...
         'k-');
     hold(ax,'on');
-    % Afficher explicitement l'axe temporel de la cellule individuelle.
-    set(ax,'XTickLabelMode','auto','XTickMode','auto');
-    xlabel(ax,'Time (s)');
-    %==============================================================
-    % TRACE F0
-    %==============================================================
-    if ~isempty(F0) && ...
+    if use_cascade
+        set(ax,'XTickLabel',[]);
+        xlabel(ax,'');
+        set(axF0,'XTickLabelMode','auto');
+        xlabel(axF0,'Time (s)');
+    else
+        set(ax,'XTickLabelMode','auto','XTickMode','auto');
+        xlabel(ax,'Time (s)');
+    end
+    if use_cascade
+        f0 = full(opts.cascade_counts(cell_id,:));
+    elseif ~isempty(F0) && ...
             cell_id >= 1 && ...
             cell_id <= size(F0,1)
         f0 = ...
@@ -4806,11 +5295,12 @@ function refresh_data(fig)
                 axF0, ...
                 [0 max(1/fs_plane, plane_time_offset + 1/fs_plane)]);
         end
-        plot( ...
-            axF0, ...
-            t_f0, ...
-            f0, ...
-            'b-');
+        if use_cascade
+            event_frames = find(f0 > 0);
+            stem(axF0,t_f0(event_frames),f0(event_frames),'Marker','none');
+        else
+            plot(axF0,t_f0,f0,'b-');
+        end
         % Echelle Y independante, ajustee a la cellule courante.
         % Les NaN/Inf ne doivent pas fausser les bornes.
         f0_finite = f0(isfinite(f0));
@@ -4843,7 +5333,12 @@ function refresh_data(fig)
                 'bottom');
         end
         update_single_stim_patch(fig,'hStimPatch_axF0',axF0);
-        ylabel(axF0,'F0');
+        if use_cascade
+            ylim(axF0,[0 max(1,max(f0)*1.1)]);
+            ylabel(axF0,'PA / image');
+        else
+            ylabel(axF0,'F0');
+        end
     else
         cla(axF0);
         text( ...
@@ -4860,7 +5355,7 @@ function refresh_data(fig)
     %==============================================================
     % LIBELLES
     %==============================================================
-    ylabel(ax,'\DeltaF/F raw (SavGol)');
+    ylabel(ax,'\DeltaF/F (SavGol)');
     %==============================================================
     % SEUIL
     %==============================================================
@@ -4884,35 +5379,6 @@ function refresh_data(fig)
                 [seuil_detection seuil_detection], ...
                 ':', ...
                 'Color',[.7 .1 .1], ...
-                'LineWidth',1);
-        end
-    end
-    %==============================================================
-    % PICS
-    %==============================================================
-    if isappdata(fig,'auto_peaks')
-        pk = ...
-            getappdata( ...
-                fig, ...
-                'auto_peaks');
-        pk = ...
-            pk(:).';
-        pk = ...
-            pk( ...
-                isfinite(pk) & ...
-                pk >= 1 & ...
-                pk <= T);
-        if ~isempty(pk)
-            t_pk = ...
-                plane_time_offset + ...
-                (pk-1) / fs_plane;
-            plot( ...
-                ax, ...
-                t_pk, ...
-                x(pk), ...
-                '*', ...
-                'Color',[0.85 0.1 0.1], ...
-                'MarkerSize',5, ...
                 'LineWidth',1);
         end
     end
@@ -6902,7 +7368,9 @@ function open_full_movie_popup(fig)
             'Color',[0.08 0.08 0.08], ...
             'MenuBar','none', ...
             'ToolBar','figure', ...
-            'CloseRequestFcn',@(src,~) close_full_movie_popup(fig,src));
+            'CloseRequestFcn',@(src,~) close_full_movie_popup(fig,src), ...
+            'WindowButtonDownFcn',@(~,~) click_full_movie_popup_window(fig), ...
+            'WindowButtonUpFcn',@(~,~) click_full_movie_popup_window(fig));
         set_secondary_figure_always_on_top(popup,true);
 
         axPopup = axes( ...
@@ -6932,52 +7400,88 @@ function open_full_movie_popup(fig)
 
         hBack = uicontrol( ...
             'Parent',popup,'Style','pushbutton','String',char(8592), ...
-            'Units','normalized','Position',[0.020 0.018 0.050 0.040], ...
+            'Units','normalized','Position',[0.035 0.027 0.049 0.048], ...
             'FontWeight','bold','FontSize',13, ...
             'Tag','btn_popup_previous_active', ...
             'TooltipString','Retour au point avant lecture / episode actif precedent', ...
             'Callback',@(~,~) navigate_speed_active(fig,-1));
         hPlayPause = uicontrol( ...
             'Parent',popup,'Style','pushbutton','String',char(9654), ...
-            'Units','normalized','Position',[0.075 0.018 0.065 0.040], ...
+            'Units','normalized','Position',[0.092 0.027 0.061 0.048], ...
             'FontWeight','bold','FontSize',11, ...
             'Tag','btn_popup_play_pause','TooltipString','Lecture / Pause', ...
             'Callback',@(~,~) toggle_popup_play_pause(fig));
         hNext = uicontrol( ...
             'Parent',popup,'Style','pushbutton','String',char(8594), ...
-            'Units','normalized','Position',[0.145 0.018 0.050 0.040], ...
+            'Units','normalized','Position',[0.161 0.027 0.049 0.048], ...
             'FontWeight','bold','FontSize',13, ...
             'Tag','btn_popup_next_active', ...
             'TooltipString','Episode actif suivant', ...
             'Callback',@(~,~) navigate_speed_active(fig,+1));
         uicontrol( ...
             'Parent',popup,'Style','text','Units','normalized', ...
-            'Position',[0.205 0.020 0.085 0.034], ...
+            'Position',[0.224 0.033 0.067 0.036], ...
             'String','Vitesse :','ForegroundColor','w', ...
             'BackgroundColor',[0.08 0.08 0.08], ...
             'Tag','lbl_popup_speed','HorizontalAlignment','right');
-        speed_values = [0.25 0.50 1.00];
-        speed_labels = {'0.25x','0.5x','1x'};
-        speed_tags = {'btn_popup_speed_025','btn_popup_speed_050','btn_popup_speed_100'};
+        speed_values = [0.25 0.50 1.00 1.50 2.00];
+        speed_labels = {'0.25x','0.5x','1x','1.5x','2x'};
+        speed_tags = {'btn_popup_speed_025','btn_popup_speed_050', ...
+            'btn_popup_speed_100','btn_popup_speed_150','btn_popup_speed_200'};
         for ks = 1:numel(speed_values)
             uicontrol( ...
                 'Parent',popup,'Style','pushbutton', ...
                 'String',speed_labels{ks},'Units','normalized', ...
-                'Position',[0.295+(ks-1)*0.062 0.018 0.056 0.040], ...
+                'Position',[0.299+(ks-1)*0.050 0.027 0.046 0.048], ...
                 'Tag',speed_tags{ks}, ...
-                'TooltipString',sprintf('Lecture automatique a %.2fx',speed_values(ks)), ...
+                'TooltipString',sprintf( ...
+                    'Vitesse demandee %.2fx (limite par les performances du rendu)', ...
+                    speed_values(ks)), ...
                 'Callback',@(~,~) set_popup_playback_speed(fig,speed_values(ks)));
         end
+        % Moyennage temporel des images calciques (champ complet + cellule).
+        % Aucun effet sur le film comportemental ni sur les donnees sauvegardees.
+        uicontrol( ...
+            'Parent',popup,'Style','text','Units','normalized', ...
+            'Position',[0.562 0.033 0.098 0.036], ...
+            'String','Moyennage :','ForegroundColor','w', ...
+            'BackgroundColor',[0.08 0.08 0.08], ...
+            'Tag','lbl_popup_average','HorizontalAlignment','right');
+        average_values = [1 8 16 32];
+        average_labels = {'1x','8x','16x','32x'};
+        average_tags = {'btn_popup_avg_1','btn_popup_avg_8', ...
+            'btn_popup_avg_16','btn_popup_avg_32'};
+        for ka = 1:numel(average_values)
+            uicontrol( ...
+                'Parent',popup,'Style','pushbutton', ...
+                'String',average_labels{ka},'Units','normalized', ...
+                'Position',[0.670+(ka-1)*0.077 0.027 0.071 0.048], ...
+                'Tag',average_tags{ka}, ...
+                'TooltipString',sprintf( ...
+                    'Moyenne glissante de %d frame(s) calciques',average_values(ka)), ...
+                'Callback',@(~,~) set_popup_frame_average(fig,average_values(ka)));
+        end
+        % Retour discret sur les clics de selection de cellule. Si la
+        % souris est captee mais aucun masque ne correspond, on l'indique
+        % au lieu de ne rien faire silencieusement.
+        uicontrol( ...
+            'Parent',popup,'Style','text', ...
+            'Units','normalized','Position',[0.035 0.146 0.370 0.021], ...
+            'String','Clic sur Champ complet : selection de cellule', ...
+            'ForegroundColor',[0.85 0.85 0.85], ...
+            'BackgroundColor',[0.08 0.08 0.08], ...
+            'HorizontalAlignment','left','FontSize',8, ...
+            'Tag','lbl_popup_click_status');
         hFrame = uicontrol( ...
             'Parent',popup,'Style','slider','Units','normalized', ...
-            'Position',[0.055 0.073 0.890 0.030], ...
+            'Position',[0.035 0.098 0.930 0.030], ...
             'Min',1,'Max',1,'Value',1,'SliderStep',[1 1], ...
             'Enable','off','Tag','sldr_popup_movie_frame', ...
             'TooltipString','Faire glisser pour parcourir les frames', ...
             'Callback',@(src,~) popup_frame_slider_changed(fig,src));
         hFrameLabel = uicontrol( ...
             'Parent',popup,'Style','text','Units','normalized', ...
-            'Position',[0.395 0.102 0.210 0.023], ...
+            'Position',[0.405 0.141 0.190 0.026], ...
             'String','Frame 1 / 1','ForegroundColor','w', ...
             'BackgroundColor',[0.08 0.08 0.08], ...
             'FontWeight','bold','Tag','lbl_popup_movie_frame', ...
@@ -6990,12 +7494,16 @@ function open_full_movie_popup(fig)
             hFrameListener = [];
         end
 
+        % Maintenir le placement proportionnel si le pop-up est redimensionne.
+        % Le callback agit sur la geometrie, sans recharger aucune frame.
+        set(popup,'SizeChangedFcn',@(~,~) configure_movie_popup_layout(fig));
         setappdata(fig,'full_movie_popup_fig',popup);
         setappdata(fig,'full_movie_popup_ax',axPopup);
         setappdata(fig,'full_movie_popup_hImg',[]);
         setappdata(fig,'full_movie_popup_cell_id',[]);
         setappdata(fig,'full_movie_popup_image_size',[]);
         setappdata(fig,'full_movie_popup_movie_clim',[]);
+        setappdata(fig,'full_movie_popup_overlay_cache',[]);
         setappdata(fig,'full_movie_popup_roi_ax',axPopupROI);
         setappdata(fig,'full_movie_popup_roi_hImg',[]);
         setappdata(fig,'full_movie_popup_roi_cell_id',[]);
@@ -7017,10 +7525,12 @@ function open_full_movie_popup(fig)
         setappdata(fig,'full_movie_popup_cell_base_title','Cellule courante');
 
         set_popup_playback_speed(fig,getappdata(fig,'movie_playback_speed_factor'));
+        set_popup_frame_average(fig,getappdata(fig,'movie_frame_average_factor'),false);
         drawnow;
         screen_size = get(groot,'ScreenSize');
-        popup_w = 0.60 * screen_size(3);
-        popup_h = 0.66 * screen_size(4);
+        % Fenetre plus panoramique, sans maximisation obligatoire.
+        popup_w = 0.76 * screen_size(3);
+        popup_h = 0.78 * screen_size(4);
         popup_x = screen_size(1) + 0.5 * (screen_size(3) - popup_w);
         popup_y = screen_size(2) + 0.5 * (screen_size(4) - popup_h);
         set(popup,'Units','pixels', ...
@@ -7040,57 +7550,73 @@ function open_full_movie_popup(fig)
 end
 
 function configure_movie_popup_layout(fig)
+    % Disposition en deux zones :
+    %  - Champ complet sur la gauche, visible et exploitable pour cliquer
+    %    sur les cellules ;
+    %  - Zoom cellule en haut a droite, comportement juste en dessous.
+    % Les trois films restent independants de la barre de lecture en bas.
+    % Le zoom ROI conserve une taille moderee, sans prendre toute la place.
     if isempty(fig) || ~ishghandle(fig) || ~full_movie_popup_is_open(fig)
         return;
     end
     [use_cell,use_full,use_behavior] = get_movie_popup_selection(fig);
-    axFull=getappdata(fig,'full_movie_popup_ax');
-    axCell=getappdata(fig,'full_movie_popup_roi_ax');
-    axBeh=getappdata(fig,'full_movie_popup_behavior_ax');
-    axes_all={axFull,axCell,axBeh};
-    for k=1:numel(axes_all)
-        ax=axes_all{k};
+    popup = getappdata(fig,'full_movie_popup_fig');
+    hClickStatus = findobj(popup,'Tag','lbl_popup_click_status');
+    if ~isempty(hClickStatus) && isgraphics(hClickStatus(1))
+        set(hClickStatus(1),'Visible',on_off(use_full));
+    end
+    axFull = getappdata(fig,'full_movie_popup_ax');
+    axCell = getappdata(fig,'full_movie_popup_roi_ax');
+    axBeh  = getappdata(fig,'full_movie_popup_behavior_ax');
+    axes_all = {axFull,axCell,axBeh};
+    for k = 1:numel(axes_all)
+        ax = axes_all{k};
         if ~isempty(ax) && isgraphics(ax,'axes')
-            set(ax,'Position',[0.001 0.001 0.001 0.001]);
+            set(ax,'Units','normalized', ...
+                'Position',[0.001 0.001 0.001 0.001]);
             axis(ax,'off');
         end
     end
-    n=double(use_full)+double(use_cell)+double(use_behavior);
-    if n==0, return; end
-    if n==1
-        if use_full
-            set(axFull,'Position',[0.10 0.15 0.80 0.78]); axis(axFull,'image'); axis(axFull,'off');
-        elseif use_cell
-            % Cellule seule : conserver un affichage volontairement compact.
-            set(axCell,'Position',[0.39 0.33 0.22 0.32]); axis(axCell,'image'); axis(axCell,'off');
-        else
-            % Comportement seul : toujours utiliser une grande zone.
-            set(axBeh,'Position',[0.06 0.15 0.88 0.78]); axis(axBeh,'image'); axis(axBeh,'off');
-        end
-    elseif n==2
-        if use_full && use_cell
-            % Champ complet dominant, cellule compacte juste a cote.
-            set(axFull,'Position',[0.025 0.15 0.68 0.78]); axis(axFull,'image'); axis(axFull,'off');
-            set(axCell,'Position',[0.705 0.38 0.18 0.31]); axis(axCell,'image'); axis(axCell,'off');
-        elseif use_full && use_behavior
-            % Le comportement conserve une grande zone, au moins comparable
-            % au champ complet.
-            set(axFull,'Position',[0.025 0.15 0.43 0.78]); axis(axFull,'image'); axis(axFull,'off');
-            set(axBeh,'Position',[0.475 0.15 0.50 0.78]); axis(axBeh,'image'); axis(axBeh,'off');
-        else
-            % Cellule + comportement : comportement grand, cellule petite a cote.
-            set(axBeh,'Position',[0.025 0.15 0.74 0.78]); axis(axBeh,'image'); axis(axBeh,'off');
-            set(axCell,'Position',[0.790 0.385 0.17 0.30]); axis(axCell,'image'); axis(axCell,'off');
-        end
-    else
-        % Trois films : centrer le groupe Champ complet + Cellule dans la
-        % partie haute du popup. Le champ complet reste dominant et la cellule
-        % est compacte, immédiatement à sa droite. Le comportement est centré
-        % sous ce groupe tout en conservant une grande surface d'affichage.
-        set(axFull,'Position',[0.180 0.495 0.36 0.425]); axis(axFull,'image'); axis(axFull,'off');
-        set(axCell,'Position',[0.545 0.585 0.18 0.255]); axis(axCell,'image'); axis(axCell,'off');
-        set(axBeh,'Position',[0.180 0.145 0.64 0.320]); axis(axBeh,'image'); axis(axBeh,'off');
+
+    n = double(use_full)+double(use_cell)+double(use_behavior);
+    if n == 0, return; end
+    % Les rectangles de position indiquent l'espace DISPONIBLE. Avec
+    % axis image, l'image elle-meme reste centree, sans etirement.
+    switch n
+        case 1
+            if use_full
+                set(axFull,'Position',[0.12 0.225 0.76 0.710]);
+            elseif use_cell
+                % Cellule seule : format confortable, mais non geant.
+                set(axCell,'Position',[0.300 0.330 0.400 0.480]);
+            else
+                set(axBeh,'Position',[0.085 0.260 0.830 0.615]);
+            end
+        case 2
+            if use_full && use_cell
+                % Affichage aligne en hauteur, cellule centree a droite.
+                set(axFull,'Position',[0.045 0.245 0.540 0.675]);
+                set(axCell,'Position',[0.660 0.410 0.265 0.355]);
+            elseif use_full && use_behavior
+                set(axFull,'Position',[0.040 0.250 0.475 0.665]);
+                set(axBeh,'Position',[0.535 0.340 0.430 0.480]);
+            else
+                % Zoom cellule modere, comportement bien visible a droite.
+                set(axCell,'Position',[0.085 0.400 0.320 0.390]);
+                set(axBeh,'Position',[0.455 0.340 0.505 0.480]);
+            end
+        otherwise
+            % Champ complet a gauche : zone d'interaction dominante.
+            % A droite : deux films centres sur la meme colonne.
+            % Cellule conserve sa taille reduite demandee precedemment.
+            set(axFull,'Position',[0.035 0.230 0.510 0.705]);
+            set(axCell,'Position',[0.665 0.620 0.225 0.290]);
+            set(axBeh, 'Position',[0.570 0.235 0.420 0.310]);
     end
+
+    if use_full, axis(axFull,'image'); axis(axFull,'off'); end
+    if use_cell, axis(axCell,'image'); axis(axCell,'off'); end
+    if use_behavior, axis(axBeh,'image'); axis(axBeh,'off'); end
     update_popup_bad_frame_frames(fig);
 end
 function [use_cell,use_full,use_behavior] = get_movie_popup_selection(fig)
@@ -7227,12 +7753,13 @@ function set_popup_playback_speed(fig,speed_factor)
             ~isfinite(speed_factor)
         speed_factor = 1;
     end
-    presets = [0.25 0.50 1.00];
+    presets = [0.25 0.50 1.00 1.50 2.00];
     [~,idx] = min(abs(presets-double(speed_factor)));
     speed_factor = presets(idx);
     setappdata(fig,'movie_playback_speed_factor',speed_factor);
 
-    tags = {'btn_popup_speed_025','btn_popup_speed_050','btn_popup_speed_100'};
+    tags = {'btn_popup_speed_025','btn_popup_speed_050', ...
+            'btn_popup_speed_100','btn_popup_speed_150','btn_popup_speed_200'};
     for k = 1:numel(tags)
         h = findobj(fig,'Tag',tags{k});
         % Les boutons sont enfants du pop-up, pas du tuner : chercher aussi
@@ -7253,8 +7780,10 @@ function set_popup_playback_speed(fig,speed_factor)
         state = getappdata(fig,'movie_playback_adaptive');
         if isstruct(state) && isfield(state,'source_fps') && ...
                 isfield(state,'hardware_fps_max')
-            user_cap = min(state.source_fps,state.hardware_fps_max) * ...
-                speed_factor;
+            % Lecture plus rapide que l'acquisition, sans saut de frames,
+            % jusqu'a la limite materielle du lecteur.
+            user_cap = min(state.source_fps*speed_factor, ...
+                state.hardware_fps_max);
             user_cap = max(0.1,user_cap);
             state.fps_max = user_cap;
             state.target_fps = user_cap;
@@ -7263,6 +7792,59 @@ function set_popup_playback_speed(fig,speed_factor)
         end
     end
 end
+function set_popup_frame_average(fig,average_factor,refresh_now)
+    % Une seule valeur choisie pour Champ complet et Cellule : les deux
+    % partagent exactement la meme frame moyenne du reg_tif.
+    if isempty(fig) || ~ishghandle(fig)
+        return;
+    end
+    if nargin<3
+        refresh_now = true;
+    end
+    presets = [1 8 16 32];
+    if isempty(average_factor) || ~isscalar(average_factor) || ...
+            ~isfinite(average_factor)
+        average_factor = 1;
+    end
+    [~,idx] = min(abs(presets-double(average_factor)));
+    average_factor = presets(idx);
+    previous_factor = getappdata(fig,'movie_frame_average_factor');
+    setappdata(fig,'movie_frame_average_factor',average_factor);
+
+    tags = {'btn_popup_avg_1','btn_popup_avg_8', ...
+            'btn_popup_avg_16','btn_popup_avg_32'};
+    popup = [];
+    if isappdata(fig,'full_movie_popup_fig')
+        popup = getappdata(fig,'full_movie_popup_fig');
+    end
+    if ~isempty(popup) && isgraphics(popup,'figure')
+        for k = 1:numel(tags)
+            h = findobj(popup,'Tag',tags{k});
+            if ~isempty(h) && isgraphics(h(1))
+                set(h(1),'FontWeight',on_off_font(k==idx));
+            end
+        end
+    end
+
+    if ~isequal(previous_factor,average_factor)
+        % Aucune frame d'un ancien facteur ne doit contaminer la moyenne.
+        setappdata(fig,'roi_movie_average_cache',[]);
+        if refresh_now && full_movie_popup_is_open(fig)
+            [use_cell,use_full,~] = get_movie_popup_selection(fig);
+            if use_cell || use_full
+                frame_index = getappdata(fig,'roi_movie_frame');
+                if isempty(frame_index) || ~isscalar(frame_index) || ...
+                        ~isfinite(frame_index)
+                    frame_index = 1;
+                end
+                % Rendu immediat, meme si l'indice temporel reste identique.
+                % Ne pas mettre en pause, ni faire avancer le curseur.
+                show_roi_movie_frame(fig,frame_index,false);
+            end
+        end
+    end
+end
+
 function value = on_off_font(tf)
     if tf
         value = 'bold';
@@ -7302,6 +7884,9 @@ function close_full_movie_popup(fig,popup_src)
         setappdata(fig,'full_movie_popup_frame_listener',[]);
         setappdata(fig,'full_movie_popup_slider_syncing',false);
         setappdata(fig,'full_movie_popup_bad_active',false);
+        % Liberer la memoire des frames mises en cache a la fermeture.
+        setappdata(fig,'roi_movie_average_cache',[]);
+        setappdata(fig,'full_movie_popup_overlay_cache',[]);
 
         % Le pop-up represente directement l'etat des boutons Film.
         % S'il est ferme, relacher les trois boutons afin qu'un seul clic
@@ -7527,6 +8112,445 @@ function pos = popup_displayed_image_position(fig,ax)
     pos = [image_x image_y image_w image_h];
 end
 
+function click_full_movie_popup_window(fig)
+    % L'objet sous la souris n'est PAS une condition de selection. Sur
+    % certaines versions de MATLAB (et lorsque des contours sont visibles),
+    % hittest(popup) ne renvoie pas l'axe plein champ et bloquait tout clic.
+    % On utilise la position REELLE dans le popup, puis les coordonnees
+    % de l'axe image ; aucune interaction avec le TIFF n'est necessaire.
+    if isempty(fig) || ~ishghandle(fig) || ~full_movie_popup_is_open(fig) || ...
+            ~getappdata(fig,'movie_full_enabled')
+        return;
+    end
+    popup = getappdata(fig,'full_movie_popup_fig');
+    ax = getappdata(fig,'full_movie_popup_ax');
+    if isempty(popup) || ~isgraphics(popup,'figure') || ...
+            isempty(ax) || ~isgraphics(ax,'axes')
+        return;
+    end
+    if ~strcmp(get(popup,'SelectionType'),'normal')
+        return;
+    end
+    % Respecter zoom/pan sans les interpreter comme un choix de cellule.
+    try
+        if strcmp(get(zoom(popup),'Enable'),'on') || ...
+                strcmp(get(pan(popup),'Enable'),'on')
+            return;
+        end
+    catch
+    end
+    % La cible doit etre PHYSIQUEMENT au-dessus de la vue plein champ.
+    % Cette verification exclut les boutons, le film cellule, la camera,
+    % les barres de lecture et les marges du popup. Elle ne depend pas du
+    % hit-test des axes (qui pouvait retourner une annotation ou un groupe).
+    if ~full_movie_pointer_inside_axes(popup,ax)
+        return;
+    end
+    click_full_movie_cell(fig,ax);
+end
+
+function inside = full_movie_pointer_inside_axes(popup,ax)
+    inside = false;
+    if isempty(popup) || ~isgraphics(popup,'figure') || ...
+            isempty(ax) || ~isgraphics(ax,'axes')
+        return;
+    end
+    try
+        % getpixelposition(...,true) donne la position en pixels dans la
+        % figure, independamment de Units/normalization et du layout.
+        box_px = double(getpixelposition(ax,true));
+        point = double(get(popup,'CurrentPoint'));
+        % CurrentPoint est exprime dans les Units de la figure. Convertir
+        % seulement si elle n'est pas en pixels (cas des vieux viewers).
+        units = get(popup,'Units');
+        if ~strcmpi(units,'pixels')
+            set(popup,'Units','pixels');
+            point = double(get(popup,'CurrentPoint'));
+            set(popup,'Units',units);
+        end
+        if numel(point)<2 || numel(box_px)~=4 || ...
+                ~all(isfinite([point(1:2) box_px]))
+            return;
+        end
+        inside = point(1)>=box_px(1) && ...
+                 point(1)<=box_px(1)+box_px(3) && ...
+                 point(2)>=box_px(2) && ...
+                 point(2)<=box_px(2)+box_px(4);
+    catch
+        inside = false;
+    end
+end
+
+function full_movie_click_status(fig,message)
+    % Diagnostic visible : permet de savoir si le clic a ete capte et,
+    % dans le cas negatif, si aucun masque ne correspondait au pixel.
+    if isempty(fig) || ~ishghandle(fig) || ~full_movie_popup_is_open(fig)
+        return;
+    end
+    popup = getappdata(fig,'full_movie_popup_fig');
+    h = findobj(popup,'Tag','lbl_popup_click_status');
+    if ~isempty(h) && isgraphics(h(1))
+        set(h(1),'String',char(message));
+    end
+end
+
+function click_full_movie_cell(fig,ax)
+    % Navigation uniquement : aucun keep/reject ni recalcul de detection.
+    if isempty(fig) || ~ishghandle(fig) || ...
+            ~full_movie_popup_is_open(fig) || ...
+            ~getappdata(fig,'movie_full_enabled') || ...
+            isempty(ax) || ~isgraphics(ax,'axes')
+        return;
+    end
+    popup = getappdata(fig,'full_movie_popup_fig');
+    if isempty(popup) || ~isgraphics(popup,'figure') || ...
+            ~strcmp(get(popup,'SelectionType'),'normal')
+        return;
+    end
+    if isappdata(fig,'full_movie_click_busy') && ...
+            getappdata(fig,'full_movie_click_busy')
+        return;
+    end
+    hImg = getappdata(fig,'full_movie_popup_hImg');
+    if isempty(hImg) || ~isgraphics(hImg,'image')
+        full_movie_click_status(fig,'Image plein champ indisponible');
+        return;
+    end
+    cp = double(get(ax,'CurrentPoint'));
+    x = cp(1,1);
+    y = cp(1,2);
+    image_size = size(get(hImg,'CData'));
+    if numel(image_size)<2 || ~all(isfinite([x y])) || ...
+            x<0.5 || x>image_size(2)+0.5 || ...
+            y<0.5 || y>image_size(1)+0.5
+        full_movie_click_status(fig,'Clic hors de l''image');
+        return;
+    end
+
+    % Desactiver les actions concurrentes pendant la navigation (les mises
+    % a jour graphiques peuvent invoquer drawnow/reentrer les callbacks).
+    setappdata(fig,'full_movie_click_busy',true);
+    click_cleanup = onCleanup(@() setappdata_if_valid( ...
+        fig,'full_movie_click_busy',false)); %#ok<NASGU>
+    cid = find_full_movie_cell_at_pixel(fig,x,y,image_size(1:2));
+    if isempty(cid)
+        full_movie_click_status(fig, ...
+            sprintf('Pixel (%d,%d) : aucune cellule',round(x),round(y)));
+        return;
+    end
+    if isappdata(fig,'cell_id') && isequal(getappdata(fig,'cell_id'),cid)
+        full_movie_click_status(fig,sprintf('Cellule %d (deja selectionnee)',cid));
+        return;
+    end
+
+    % Ne pas perdre le temps courant lors de la navigation de cellules.
+    t_before = getappdata(fig,'shared_movie_time');
+    try
+        select_combined_cell_in_tuner(fig,cid);
+    catch ME
+        full_movie_click_status(fig,'Erreur de selection : voir MATLAB');
+        warning('peak_detection_tuner:FullMovieClickFailed', ...
+            'Echec clic Champ complet (%d,%d) sur cellule %d : %s', ...
+            round(x),round(y),cid,ME.message);
+        return;
+    end
+    if ~ishghandle(fig) || ~full_movie_popup_is_open(fig)
+        return;
+    end
+    % if ~isequal(getappdata(fig,'cell_id'),cid)
+    %     full_movie_click_status(fig,'Cellule trouvee, navigation impossible');
+    %     warning('peak_detection_tuner:FullMovieSelectionFailed', ...
+    %         'La cellule %d a ete reconnue au pixel (%d,%d), ' ...
+    %         'mais la navigation du tuner ne l''a pas selectionnee.', ...
+    %         cid,round(x),round(y));
+    %     return;
+    % end
+    full_movie_click_status(fig,sprintf('Cellule %d selectionnee',cid));
+    refresh_full_movie_popup_outlines(fig);
+
+    % refresh_data remet a jour les bornes de crop et les traces. La
+    % lecture a ete arretee par la navigation ; restaurer l'image au meme
+    % temps et non a la premiere frame du TIFF.
+    [use_cell,use_full,~] = get_movie_popup_selection(fig);
+    if use_cell || use_full
+        movie_data = getappdata(fig,'roi_movie_data');
+        fps = getappdata(fig,'fs_plane');
+        fps_motion = getappdata(fig,'fs_motion');
+        plane = getappdata(fig,'plane');
+        if isstruct(movie_data) && isfield(movie_data,'nFrames') && ...
+                movie_data.nFrames>0 && isscalar(t_before) && ...
+                isfinite(t_before) && isscalar(fps) && ...
+                isfinite(fps) && fps>0 && isscalar(fps_motion) && ...
+                isfinite(fps_motion) && fps_motion>0 && ...
+                isscalar(plane) && isfinite(plane)
+            frame = round((t_before-(plane-1)/fps_motion)*fps)+1;
+            frame = max(1,min(round(movie_data.nFrames),frame));
+            show_roi_movie_frame(fig,frame,true);
+        end
+    end
+end
+
+function cid = find_full_movie_cell_at_pixel(fig,x,y,image_size)
+    cid = [];
+    if isempty(fig) || ~ishghandle(fig) || ...
+            numel(image_size)<2 || any(image_size(1:2)<1)
+        return;
+    end
+    % Pixel coordinates are identical for the TIFF and Suite2p masks:
+    % masks(cell_id, row, col) = masks(cell_id, y, x).
+    col = round(x);
+    row = round(y);
+    if col<1 || col>image_size(2) || row<1 || row>image_size(1)
+        return;
+    end
+    masks = getappdata(fig,'masks');
+    DF = getappdata(fig,'DF_sg');
+    nCells = size(DF,1);
+    valid_masks = (isnumeric(masks) || islogical(masks)) && ...
+            ndims(masks)>=3 && ...
+            size(masks,2)==image_size(1) && ...
+            size(masks,3)==image_size(2) && size(masks,1)>=nCells;
+    candidates = zeros(0,1);
+    if valid_masks
+        % Premier choix : le pixel appartient effectivement a un masque.
+        % Ne pas utiliser le score / la proximite du centre de la cellule.
+        covered = reshape(masks(1:nCells,row,col),[],1)>0;
+        candidates = find(covered);
+    end
+    if isempty(candidates)
+        % Secours : les versions plus anciennes peuvent contenir des
+        % outlines sans matrice de masques correspondante, ou des contours
+        % dont la bordure depasse d'un pixel la matrice du masque.
+        % Verifier seulement l'interieur du polygone visible, jamais la
+        % cellule simplement la plus proche du clic.
+        ox = getappdata(fig,'outlines_x');
+        oy = getappdata(fig,'outlines_y');
+        if ~iscell(ox) || ~iscell(oy)
+            return;
+        end
+        for ii=1:min([numel(ox) numel(oy) nCells])
+            xx=double(ox{ii}(:));
+            yy=double(oy{ii}(:));
+            n=min(numel(xx),numel(yy));
+            if n<3, continue; end
+            xx=xx(1:n); yy=yy(1:n);
+            finite=isfinite(xx) & isfinite(yy);
+            if nnz(finite)<3 || x<min(xx(finite)) || ...
+                    x>max(xx(finite)) || y<min(yy(finite)) || ...
+                    y>max(yy(finite))
+                continue;
+            end
+            % Les NaN separent parfois plusieurs composantes du meme ROI.
+            % Les traiter separement, sans fabriquer de faux polygones.
+            starts=find(diff([false;finite;false])==1);
+            stops=find(diff([false;finite;false])==-1)-1;
+            matched=false;
+            for ib=1:numel(starts)
+                ibeg=starts(ib); iend=stops(ib);
+                if iend-ibeg+1>=3 && ...
+                        inpolygon(x,y,xx(ibeg:iend),yy(ibeg:iend))
+                    matched=true;
+                    break;
+                end
+            end
+            if matched
+                candidates(end+1,1)=ii; %#ok<AGROW>
+            end
+        end
+        if isempty(candidates), return; end
+    end
+    if numel(candidates)==1
+        cid=double(candidates(1));
+        return;
+    end
+
+    % Overlapping ROIs: prefer a cell belonging to the population the user
+    % is currently browsing; if several still match, choose the smallest
+    % mask (most specific cell). All options use original Combined IDs.
+    active=get_active_population_indices(fig,nCells);
+    within_active=ismember(candidates,active);
+    if any(within_active)
+        candidates=candidates(within_active);
+    end
+    if numel(candidates)>1 && valid_masks
+        areas=zeros(numel(candidates),1);
+        for k=1:numel(candidates)
+            m=squeeze(masks(candidates(k),:,:));
+            areas(k)=nnz(m>0);
+        end
+        [~,k]=min(areas);
+        cid=double(candidates(k));
+    else
+        cid=double(candidates(1));
+    end
+end
+
+function toggle_movie_population_overlays(fig,src)
+    % Option d'affichage exclusivement : pas de modification des detections.
+    if isempty(fig) || ~ishghandle(fig) || ...
+            isempty(src) || ~isgraphics(src)
+        return;
+    end
+    setappdata(fig,'movie_show_population_overlays', ...
+        logical(get(src,'Value')));
+    refresh_full_movie_popup_outlines(fig);
+end
+
+function [xx,yy] = get_full_movie_cell_outline(fig,cid,img_size)
+    % Preferer les contours deja calcules par le pipeline. Si manquants,
+    % reconstruire les contours depuis masks uniquement si les dimensions
+    % correspondent exactement au TIFF plein champ.
+    xx = [];
+    yy = [];
+    if isempty(cid) || ~isscalar(cid) || ~isfinite(cid) || cid<1
+        return;
+    end
+    cid = round(double(cid));
+    ox = getappdata(fig,'outlines_x');
+    oy = getappdata(fig,'outlines_y');
+    if iscell(ox) && iscell(oy) && ...
+            cid<=min(numel(ox),numel(oy))
+        x = double(ox{cid}(:));
+        y = double(oy{cid}(:));
+        n = min(numel(x),numel(y));
+        x = x(1:n);
+        y = y(1:n);
+        good = isfinite(x) & isfinite(y);
+        if nnz(good)>=3
+            xx = x(good);
+            yy = y(good);
+            return;
+        end
+    end
+    masks = getappdata(fig,'masks');
+    if ~(isnumeric(masks) || islogical(masks)) || ...
+            ndims(masks)<3 || cid>size(masks,1) || ...
+            ~isequal([size(masks,2) size(masks,3)],img_size(1:2))
+        return;
+    end
+    mask = squeeze(masks(cid,:,:))>0;
+    if ~any(mask(:))
+        return;
+    end
+    boundaries = bwboundaries(mask,'noholes');
+    x_parts = cell(numel(boundaries),1);
+    y_parts = cell(numel(boundaries),1);
+    for ib=1:numel(boundaries)
+        b=boundaries{ib};
+        x_parts{ib}=[double(b(:,2));NaN];
+        y_parts{ib}=[double(b(:,1));NaN];
+    end
+    if ~isempty(boundaries)
+        xx=vertcat(x_parts{:});
+        yy=vertcat(y_parts{:});
+    end
+end
+
+function overlay_cache = get_full_movie_population_outline_cache(fig,img_size)
+    % Precalcul unique des points des contours des deux sous-populations.
+    % Les NaN separant les cellules permettent un seul objet line par type,
+    % meme pour des milliers de ROIs : rendu leger pendant le playback.
+    overlay_cache = getappdata(fig,'full_movie_popup_overlay_cache');
+    DF = getappdata(fig,'DF_sg');
+    nCells = size(DF,1);
+    if isstruct(overlay_cache) && isfield(overlay_cache,'img_size') && ...
+            isequal(overlay_cache.img_size,img_size(1:2)) && ...
+            isequal(overlay_cache.nCells,nCells)
+        return;
+    end
+    ep_ids = getappdata(fig,'electroporated_indices');
+    ep_ids = normalize_electroporated_indices(ep_ids,nCells);
+    is_ep = false(nCells,1);
+    is_ep(ep_ids) = true;
+    xs_g = cell(nCells,1); ys_g = cell(nCells,1);
+    xs_e = cell(nCells,1); ys_e = cell(nCells,1);
+    for ic=1:nCells
+        [x,y] = get_full_movie_cell_outline(fig,ic,img_size);
+        if isempty(x)
+            continue;
+        end
+        % Chaque ROI est disjointe de la precedente dans le meme trace.
+        x = [x(:);NaN];
+        y = [y(:);NaN];
+        if is_ep(ic)
+            xs_e{ic}=x; ys_e{ic}=y;
+        else
+            xs_g{ic}=x; ys_g{ic}=y;
+        end
+    end
+    overlay_cache = struct( ...
+        'img_size',img_size(1:2), 'nCells',nCells, ...
+        'x_gcamp',vertcat(xs_g{:}), 'y_gcamp',vertcat(ys_g{:}), ...
+        'x_ep',vertcat(xs_e{:}), 'y_ep',vertcat(ys_e{:}));
+    setappdata(fig,'full_movie_popup_overlay_cache',overlay_cache);
+end
+
+function refresh_full_movie_popup_outlines(fig)
+    % Ne touche ni aux pixels TIFF, ni au temps, ni aux figures d'analyse.
+    % La cellule courante est TOUJOURS surlignee (1.8 pt), meme lorsque
+    % Show overlays est decoche. Les autres contours ne sont visibles que
+    % si la checkbox est active et dans la population affichee.
+    if isempty(fig) || ~ishghandle(fig) || ...
+            ~full_movie_popup_is_open(fig) || ...
+            ~getappdata(fig,'movie_full_enabled')
+        return;
+    end
+    ax = getappdata(fig,'full_movie_popup_ax');
+    hImg = getappdata(fig,'full_movie_popup_hImg');
+    img_size = getappdata(fig,'full_movie_popup_image_size');
+    if isempty(ax) || ~isgraphics(ax,'axes') || ...
+            isempty(hImg) || ~isgraphics(hImg,'image') || ...
+            isempty(img_size) || numel(img_size)<2
+        return;
+    end
+
+    % Ne supprimer que nos contours, jamais l'image, le titre ou les axes.
+    old = findobj(ax,'Tag','full_movie_cell_type_outline');
+    if ~isempty(old), delete(old); end
+    old = findobj(ax,'Tag','full_movie_population_outline');
+    if ~isempty(old), delete(old); end
+
+    green = [0.10 0.90 0.25];
+    blue  = [0.10 0.50 1.00];
+    was_hold = ishold(ax);
+    hold(ax,'on');
+    if isappdata(fig,'movie_show_population_overlays') && ...
+            getappdata(fig,'movie_show_population_overlays')
+        overlay_cache = get_full_movie_population_outline_cache(fig,img_size);
+        mode = lower(char(string(getappdata(fig,'selected_signal'))));
+        if (strcmp(mode,'combined') || strcmp(mode,'gcamp')) && ...
+                ~isempty(overlay_cache.x_gcamp)
+            plot(ax,overlay_cache.x_gcamp,overlay_cache.y_gcamp,'-', ...
+                'Color',green,'LineWidth',0.85, ...
+                'HitTest','off','PickableParts','none', ...
+                'Tag','full_movie_population_outline');
+        end
+        if (strcmp(mode,'combined') || strcmp(mode,'electroporated')) && ...
+                ~isempty(overlay_cache.x_ep)
+            plot(ax,overlay_cache.x_ep,overlay_cache.y_ep,'-', ...
+                'Color',blue,'LineWidth',0.85, ...
+                'HitTest','off','PickableParts','none', ...
+                'Tag','full_movie_population_outline');
+        end
+    end
+    cid = getappdata(fig,'cell_id');
+    if ~isempty(cid) && isscalar(cid) && isfinite(cid)
+        ep_ids = getappdata(fig,'electroporated_indices');
+        if isnumeric(ep_ids) && any(ep_ids(:)==cid)
+            color = blue;
+        else
+            color = green;
+        end
+        [x,y] = get_full_movie_cell_outline(fig,cid,img_size);
+        if ~isempty(x)
+            plot(ax,x,y,'-','Color',color,'LineWidth',1.8, ...
+                'HitTest','off','PickableParts','none', ...
+                'Tag','full_movie_cell_type_outline');
+        end
+    end
+    if ~was_hold, hold(ax,'off'); end
+end
+
 function update_full_movie_popup_frame(fig,I,title_text,popup_clim,defer_draw)
     if nargin < 5 || isempty(defer_draw)
         defer_draw = false;
@@ -7556,8 +8580,7 @@ function update_full_movie_popup_frame(fig,I,title_text,popup_clim,defer_draw)
         hImg = getappdata(fig,'full_movie_popup_hImg');
     end
 
-    recreate = isempty(hImg) || ~isgraphics(hImg,'image') || ...
-        ~isequal(popup_cid,cid);
+    recreate = isempty(hImg) || ~isgraphics(hImg,'image');
     popup_image_size = [];
     if isappdata(fig,'full_movie_popup_image_size')
         popup_image_size = getappdata(fig,'full_movie_popup_image_size');
@@ -7569,6 +8592,14 @@ function update_full_movie_popup_frame(fig,I,title_text,popup_clim,defer_draw)
     if recreate
         cla(ax);
         hImg = imagesc(ax,I);
+        % IMPORTANT : capturer directement les clics sur l'image.
+        % Le WindowButtonDownFcn seul pouvait ne rien recevoir selon la
+        % cible de hit-testing et le rendu de MATLAB/Windows.
+        % Les lignes des contours ont HitTest=off / PickableParts=none.
+        set(hImg,'HitTest','on','PickableParts','all', ...
+            'ButtonDownFcn',@(~,~) click_full_movie_popup_window(fig));
+        set(ax,'HitTest','on','PickableParts','all', ...
+            'ButtonDownFcn',@(~,~) click_full_movie_popup_window(fig));
         setappdata(fig,'full_movie_popup_hImg',hImg);
         setappdata(fig,'full_movie_popup_cell_id',cid);
         setappdata(fig,'full_movie_popup_image_size',size(I));
@@ -7579,51 +8610,16 @@ function update_full_movie_popup_frame(fig,I,title_text,popup_clim,defer_draw)
         xlim(ax,[0.5 size(I,2)+0.5]);
         ylim(ax,[0.5 size(I,1)+0.5]);
 
-        % Reprendre le contour de la cellule courante dans la vue agrandie.
-        if ~isempty(cid) && isscalar(cid) && isfinite(cid)
-            ox = getappdata(fig,'outlines_x');
-            oy = getappdata(fig,'outlines_y');
-            has_outline = false;
-            if iscell(ox) && iscell(oy) && ...
-                    cid>=1 && cid<=min(numel(ox),numel(oy))
-                xx = double(ox{cid}(:));
-                yy = double(oy{cid}(:));
-                n = min(numel(xx),numel(yy));
-                if n > 0
-                    xx = xx(1:n);
-                    yy = yy(1:n);
-                    good = isfinite(xx) & isfinite(yy);
-                    if any(good)
-                        hold(ax,'on');
-                        plot(ax,xx(good),yy(good),'r-', ...
-                            'LineWidth',1.8,'HitTest','off', ...
-                            'PickableParts','none');
-                        hold(ax,'off');
-                        has_outline = true;
-                    end
-                end
-            end
-            if ~has_outline
-                masks = getappdata(fig,'masks');
-                if (isnumeric(masks) || islogical(masks)) && ...
-                        ndims(masks)>=3 && cid>=1 && cid<=size(masks,1)
-                    mask = squeeze(masks(round(cid),:,:)) > 0;
-                    if isequal(size(mask),size(I)) && any(mask(:))
-                        bounds = bwboundaries(mask,'noholes');
-                        hold(ax,'on');
-                        for k = 1:numel(bounds)
-                            b = bounds{k};
-                            plot(ax,b(:,2),b(:,1),'r-', ...
-                                'LineWidth',1.8,'HitTest','off', ...
-                                'PickableParts','none');
-                        end
-                        hold(ax,'off');
-                    end
-                end
-            end
-        end
+        % Les overlays sont des objets graphiques statiques, independants
+        % des frames TIFF et du moyennage temporel.
+        refresh_full_movie_popup_outlines(fig);
     else
-        set(hImg,'CData',I);
+        % Compatibilite avec une image deja instanciee (par exemple apres
+        % changement de population ou de facteur de moyennage).
+        set(hImg,'CData',I, ...
+            'HitTest','on','PickableParts','all', ...
+            'ButtonDownFcn',@(~,~) click_full_movie_popup_window(fig));
+        setappdata(fig,'full_movie_popup_cell_id',cid);
     end
 
     valid_popup_clim = nargin >= 4 && isnumeric(popup_clim) && ...
@@ -8595,10 +9591,7 @@ function update_param(fig, field, value)
     if ismember( ...
             field, ...
             {'window_size_s','savgol_win_ms','savgol_poly'})
-        F = ...
-            getappdata( ...
-                fig, ...
-                'F_raw');
+        F = get_tuner_raw_fluorescence(fig);
         if isempty(F) || ...
                 cid > size(F,1)
             return;
@@ -8752,10 +9745,7 @@ function recompute_viewer_detection_all( ...
     % source de verite et seuls qualite + pics sont recalcules.
     %==============================================================
     if preprocessing_changed
-        F = ...
-            getappdata( ...
-                fig, ...
-                'F_raw');
+        F = get_tuner_raw_fluorescence(fig);
         if isempty(F)
             error( ...
                 'peak_detection_tuner:MissingFullFForPreprocessing', ...
@@ -8878,7 +9868,7 @@ function recompute_viewer_detection_all( ...
                 x, ...
                 sigma, ...
                 opts, ...
-                bad_segs);
+                bad_segs, cid);
         Acttmp2_all{cid} = ...
             out.locs_raw;
         thresholds_all(cid) = ...
@@ -9080,6 +10070,8 @@ function update_movie_controls(fig)
     if ~isempty(h), set(h(1),'Enable',on_off(calcium_ok)); end
     h = findobj(fig,'Tag','cb_movie_behavior');
     if ~isempty(h), set(h(1),'Enable',on_off(behavior_ok)); end
+    h = findobj(fig,'Tag','cb_movie_population_overlays');
+    if ~isempty(h), set(h(1),'Enable',on_off(calcium_ok)); end
 
     playing = movie_is_playing(fig);
     hPopupPlay = [];
@@ -9203,9 +10195,9 @@ function start_adaptive_movie_playback(fig,master,source_fps)
     if ~isscalar(speed_factor) || ~isfinite(speed_factor)
         speed_factor = 1;
     end
-    speed_factor = max(0.1,min(1,double(speed_factor)));
+    speed_factor = max(0.25,min(2,double(speed_factor)));
 
-    user_fps_max = min(source_fps,hardware_fps_max) * speed_factor;
+    user_fps_max = min(source_fps*speed_factor,hardware_fps_max);
     user_fps_max = max(0.1,user_fps_max);
     state = struct( ...
         'master',master, ...
@@ -9773,6 +10765,94 @@ function I = read_roi_movie_frame_fast(fig,movie_data,fileIdx,pageIdx)
         end
     end
 end
+function I = read_roi_movie_frame_at_index(fig,movie_data,frame_index)
+    % Conversion de l'indice global vers la page de l'un des reg_tif.
+    file_idx = find(movie_data.cumulativePages>=frame_index,1,'first');
+    if isempty(file_idx)
+        error('peak_detection_tuner:MovieFrameOutsideStack', ...
+            'Frame %d absente des reg_tif.',frame_index);
+    end
+    if file_idx==1
+        page_idx = frame_index;
+    else
+        page_idx = frame_index-movie_data.cumulativePages(file_idx-1);
+    end
+    I = read_roi_movie_frame_fast(fig,movie_data,file_idx,page_idx);
+end
+
+function I = read_roi_movie_frame_averaged(fig,movie_data,frame_index)
+    % Moyenne GLISSANTE des N dernieres frames, finissant sur frame_index.
+    % Le curseur/slider/timer restent indices sur les frames d'origine.
+    % Le meme champ moyen est ensuite utilise pour la vue complete et ROI.
+    N = getappdata(fig,'movie_frame_average_factor');
+    if isempty(N) || ~isscalar(N) || ~isfinite(N) || ...
+            ~ismember(N,[1 8 16 32])
+        N = 1;
+    end
+    if N==1
+        I = read_roi_movie_frame_at_index(fig,movie_data,frame_index);
+        return;
+    end
+
+    first_frame = max(1,frame_index-N+1);
+    cache = getappdata(fig,'roi_movie_average_cache');
+    valid_cache = isstruct(cache) && ...
+        isfield(cache,'factor') && cache.factor==N && ...
+        isfield(cache,'first_frame') && isfield(cache,'last_frame') && ...
+        isfield(cache,'frames') && isfield(cache,'sum_image');
+
+    if valid_cache && cache.last_frame==frame_index && ...
+            cache.first_frame==first_frame
+        % Un seek vers la meme frame ne doit pas relire 8/16/32 images.
+        I = cache.sum_image/numel(cache.frames);
+        return;
+    end
+
+    if valid_cache && cache.last_frame+1==frame_index && ...
+            first_frame>=cache.first_frame
+        % Lecture sequentielle : une seule nouvelle frame TIFF par tick.
+        % Les N-1 images communes a deux fenetres sont reutilisees.
+        new_frame = read_roi_movie_frame_at_index(fig,movie_data,frame_index);
+        if isequal(size(new_frame),size(cache.sum_image))
+            cache.frames{end+1} = new_frame;
+            cache.sum_image = cache.sum_image+double(new_frame);
+            while cache.first_frame < first_frame
+                cache.sum_image = cache.sum_image-double(cache.frames{1});
+                cache.frames(1) = [];
+                cache.first_frame = cache.first_frame+1;
+            end
+            cache.last_frame = frame_index;
+            setappdata(fig,'roi_movie_average_cache',cache);
+            I = cache.sum_image/numel(cache.frames);
+            return;
+        end
+    end
+
+    % Premier affichage, saut dans le temps, changement de facteur :
+    % reconstruire uniquement la fenetre utile, sans charger le film entier.
+    frames = cell(1,frame_index-first_frame+1);
+    sum_image = [];
+    for idx = first_frame:frame_index
+        raw = read_roi_movie_frame_at_index(fig,movie_data,idx);
+        if isempty(sum_image)
+            sum_image = zeros(size(raw),'double');
+        elseif ~isequal(size(raw),size(sum_image))
+            error('peak_detection_tuner:MovieFrameSizeMismatch', ...
+                'Dimensions de frame reg_tif incompatibles.');
+        end
+        sum_image = sum_image+double(raw);
+        frames{idx-first_frame+1} = raw;
+    end
+    cache = struct();
+    cache.factor = N;
+    cache.first_frame = first_frame;
+    cache.last_frame = frame_index;
+    cache.frames = frames;
+    cache.sum_image = sum_image;
+    setappdata(fig,'roi_movie_average_cache',cache);
+    I = sum_image/numel(frames);
+end
+
 function close_roi_movie_reader(fig)
     if isempty(fig) || ~ishghandle(fig)
         return;
@@ -9810,15 +10890,10 @@ function show_roi_movie_frame( ...
     if isempty(movie_data) || ~isstruct(movie_data), return; end
 
     frame_index = max(1,min(round(frame_index),movie_data.nFrames));
-    fileIdx = find(movie_data.cumulativePages>=frame_index,1,'first');
-    if isempty(fileIdx), return; end
-    if fileIdx==1
-        pageIdx=frame_index;
-    else
-        pageIdx=frame_index-movie_data.cumulativePages(fileIdx-1);
-    end
     try
-        I = read_roi_movie_frame_fast(fig,movie_data,fileIdx,pageIdx);
+        % 1x : frame brute ; 8x/16x/32x : moyenne glissante temporelle.
+        % Une seule lecture/moyenne pour les deux films calciques.
+        I = read_roi_movie_frame_averaged(fig,movie_data,frame_index);
     catch ME
         warning('ROI movie: impossible de lire frame %d : %s', ...
             frame_index,ME.message);
@@ -11127,6 +12202,571 @@ function [summary, migrated] = normalize_selection_summary(old_summary,nCells)
     end
     migrated = ~isequaln(old_summary,summary);
 end
+%% ===================== PSTH WHISKERS =====================
+function show_tuner_psth_figure(tuner_fig)
+    % PSTH de pics (et non de DF/F), aligne sur le debut de chaque periode
+    % de stimulation. La heatmap correspond a la somme des pics dans chaque
+    % bin, sur tous les essais retenus, pour chaque cellule selectionnee.
+    if isempty(tuner_fig) || ~ishghandle(tuner_fig)
+        return;
+    end
+    stim_segs = getappdata(tuner_fig,'stim_segs_time');
+    if isempty(stim_segs) || size(stim_segs,2) < 2
+        warndlg('Aucune periode de stimulation whiskers disponible.', ...
+            'PSTH');
+        return;
+    end
+
+    hFig = getappdata(tuner_fig,'psth_figure');
+    if ~isempty(hFig) && isgraphics(hFig,'figure')
+        figure(hFig);
+        refresh_tuner_psth_figure(tuner_fig,hFig);
+        return;
+    end
+
+    hFig = figure( ...
+        'Name','PSTH - activite evoquee (whiskers)', ...
+        'NumberTitle','off', ...
+        'Color','w', ...
+        'Units','normalized', ...
+        'Position',[0.12 0.08 0.76 0.82], ...
+        'MenuBar','none', ...
+        'ToolBar','figure', ...
+        'Tag','fig_tuner_psth');
+    % Fenetre secondaire non modale, maintenue au-dessus du tuner.
+    set_secondary_figure_always_on_top(hFig,true);
+    setappdata(tuner_fig,'psth_figure',hFig);
+    setappdata(hFig,'psth_tuner_figure',tuner_fig);
+    set(hFig,'CloseRequestFcn', ...
+        @(src,~) close_tuner_psth_figure(tuner_fig,src));
+
+    % Parametres modifiables dans la fenetre, independants des parametres
+    % de detection des pics du tuner.
+    uicontrol('Parent',hFig,'Style','text','Units','normalized', ...
+        'Position',[0.055 0.943 0.075 0.033], ...
+        'String','Bin (s)', ...
+        'BackgroundColor','w','HorizontalAlignment','right');
+    hBin = uicontrol('Parent',hFig,'Style','edit','Units','normalized', ...
+        'Position',[0.135 0.944 0.07 0.036], ...
+        'String','0.20','BackgroundColor','w', ...
+        'Tag','psth_bin_s');
+    uicontrol('Parent',hFig,'Style','text','Units','normalized', ...
+        'Position',[0.225 0.943 0.078 0.033], ...
+        'String','Avant (s)', ...
+        'BackgroundColor','w','HorizontalAlignment','right');
+    hBefore = uicontrol('Parent',hFig,'Style','edit','Units','normalized', ...
+        'Position',[0.308 0.944 0.07 0.036], ...
+        'String','2','BackgroundColor','w', ...
+        'Tag','psth_before_s');
+    uicontrol('Parent',hFig,'Style','text','Units','normalized', ...
+        'Position',[0.398 0.943 0.079 0.033], ...
+        'String','Apres (s)', ...
+        'BackgroundColor','w','HorizontalAlignment','right');
+    hAfter = uicontrol('Parent',hFig,'Style','edit','Units','normalized', ...
+        'Position',[0.482 0.944 0.07 0.036], ...
+        'String','4','BackgroundColor','w', ...
+        'Tag','psth_after_s');
+    hExcludeBad = uicontrol('Parent',hFig,'Style','checkbox', ...
+        'Units','normalized', ...
+        'Position',[0.576 0.943 0.262 0.039], ...
+        'String','Exclure essais avec bad frames', ...
+        'Value',1,'BackgroundColor','w', ...
+        'FontSize',9,'Tag','psth_exclude_bad_trials');
+    uicontrol('Parent',hFig,'Style','pushbutton', ...
+        'Units','normalized', ...
+        'Position',[0.846 0.944 0.118 0.037], ...
+        'String','Actualiser','FontWeight','bold', ...
+        'Tag','psth_refresh', ...
+        'Callback',@(~,~) refresh_tuner_psth_figure(tuner_fig,hFig));
+
+    % Espace reserve a droite : fleche -> slider -> barre de couleurs.
+    % Les deux graphes conservent exactement les memes limites horizontales.
+    axAvg = axes('Parent',hFig,'Units','normalized', ...
+        'Position',[0.105 0.698 0.680 0.207], ...
+        'Tag','ax_psth_average');
+    axMap = axes('Parent',hFig,'Units','normalized', ...
+        'Position',[0.105 0.123 0.680 0.512], ...
+        'Tag','ax_psth_heatmap');
+    hPSTHSlider = uicontrol( ...
+        'Parent',hFig,'Style','slider', ...
+        'Units','normalized', ...
+        'Position',[0.818 0.113 0.016 0.532], ...
+        'Min',0,'Max',1,'Value',1, ...
+        'Enable','off', ...
+        'Tag','psth_cell_slider', ...
+        'TooltipString', ...
+            'Naviguer parmi les cellules dans l ordre trie de la reponse evoquee', ...
+        'Callback',@(src,~) psth_cell_slider_callback(tuner_fig,hFig,src));
+    hInfo = uicontrol('Parent',hFig,'Style','text', ...
+        'Units','normalized', ...
+        'Position',[0.105 0.650 0.780 0.033], ...
+        'String','', 'FontSize',9, ...
+        'HorizontalAlignment','left', ...
+        'BackgroundColor','w', 'Tag','psth_info');
+    setappdata(hFig,'psth_axes_average',axAvg);
+    setappdata(hFig,'psth_axes_map',axMap);
+    setappdata(hFig,'psth_info_label',hInfo);
+    setappdata(hFig,'psth_bin_control',hBin);
+    setappdata(hFig,'psth_before_control',hBefore);
+    setappdata(hFig,'psth_after_control',hAfter);
+    setappdata(hFig,'psth_bad_control',hExcludeBad);
+    setappdata(hFig,'psth_cell_slider',hPSTHSlider);
+    setappdata(hFig,'psth_cell_arrow',[]);
+    setappdata(hFig,'psth_slider_syncing',false);
+    setappdata(hFig,'psth_refreshing',false);
+    setappdata(hFig,'psth_ids_sorted',[]);
+    % Repositionner le pointeur lors des redimensionnements et des zooms Y.
+    set(hFig,'SizeChangedFcn', ...
+        @(~,~) sync_psth_cell_navigation(tuner_fig,hFig));
+    setappdata(hFig,'psth_ylim_listener', ...
+        addlistener(axMap,'YLim','PostSet', ...
+            @(~,~) sync_psth_cell_navigation(tuner_fig,hFig)));
+    refresh_tuner_psth_figure(tuner_fig,hFig);
+end
+
+function refresh_tuner_psth_figure(tuner_fig,hFig)
+    if ~ishghandle(tuner_fig) || ~isgraphics(hFig,'figure')
+        return;
+    end
+    axAvg = getappdata(hFig,'psth_axes_average');
+    axMap = getappdata(hFig,'psth_axes_map');
+    hInfo = getappdata(hFig,'psth_info_label');
+    if ~isgraphics(axAvg,'axes') || ~isgraphics(axMap,'axes')
+        return;
+    end
+    % Eviter les synchronisations intermediaires durant cla/imagesc/ylim.
+    setappdata(hFig,'psth_refreshing',true);
+    refreshCleanup = onCleanup(@() setappdata_if_valid( ...
+        hFig,'psth_refreshing',false)); %#ok<NASGU>
+    bin_s = str2double(get(getappdata(hFig,'psth_bin_control'),'String'));
+    before_s = str2double(get(getappdata(hFig,'psth_before_control'),'String'));
+    after_s = str2double(get(getappdata(hFig,'psth_after_control'),'String'));
+    if ~all(isfinite([bin_s before_s after_s])) || bin_s<=0 || ...
+            before_s<=0 || after_s<=0 || bin_s>min(before_s,after_s)
+        errordlg(['Parametres PSTH invalides. Choisir des durees ' ...
+            'positives et un bin <= aux deux fenetres.'],'PSTH');
+        return;
+    end
+    % Nombre entier de bins sur chaque cote : assurer que t=0 est une
+    % limite de bin exacte (jamais au milieu d'un bin).
+    nBefore = ceil(before_s/bin_s);
+    nAfter = ceil(after_s/bin_s);
+    if nBefore+nAfter>1000
+        errordlg('Trop de bins : agrandir le bin ou reduire la fenetre.', ...
+            'PSTH');
+        return;
+    end
+    edges = (-nBefore:nAfter)*bin_s;
+    centers = edges(1:end-1)+bin_s/2;
+    preActual = nBefore*bin_s;
+    postActual = nAfter*bin_s;
+
+    DF = getappdata(tuner_fig,'DF_sg');
+    raster = getappdata(tuner_fig,'Raster_saved');
+    peaks = getappdata(tuner_fig,'Acttmp2_saved');
+    if isempty(DF)
+        errordlg('DF_sg indisponible.','PSTH');
+        return;
+    end
+    nCellsAll = size(DF,1);
+    nFrames = size(DF,2);
+    fs = double(getappdata(tuner_fig,'fs_plane'));
+    fsMotion = double(getappdata(tuner_fig,'fs_motion'));
+    plane = double(getappdata(tuner_fig,'plane'));
+    if ~isscalar(fs) || ~isfinite(fs) || fs<=0 || ...
+            ~isscalar(fsMotion) || ~isfinite(fsMotion) || fsMotion<=0 || ...
+            ~isscalar(plane) || ~isfinite(plane)
+        errordlg('Frequence ou indice de plan invalide.','PSTH');
+        return;
+    end
+    populationIDs = get_active_population_indices(tuner_fig,nCellsAll);
+    viewerMode = getappdata(tuner_fig,'viewer_mode');
+    kept = get_navigation_kept_mask(tuner_fig,nCellsAll,viewerMode);
+    showRejected = getappdata(tuner_fig,'show_rejected_cells');
+    if ~showRejected
+        populationIDs = populationIDs(kept(populationIDs));
+    end
+    populationIDs = double(populationIDs(:));
+    if isempty(populationIDs)
+        cla(axAvg); cla(axMap);
+        setappdata(hFig,'psth_ids_sorted',[]);
+        text(axMap,0.5,0.5,'Aucune cellule dans la population', ...
+            'Units','normalized','HorizontalAlignment','center');
+        set(hInfo,'String','');
+        setappdata(hFig,'psth_refreshing',false);
+        sync_psth_cell_navigation(tuner_fig,hFig);
+        return;
+    end
+    if isempty(raster) && ~iscell(peaks)
+        errordlg('Aucun raster de pics disponible.','PSTH');
+        return;
+    end
+
+    planeStart = (plane-1)/fsMotion;
+    planeEnd = planeStart+(nFrames-1)/fs;
+    stim_segs = double(getappdata(tuner_fig,'stim_segs_time'));
+    stimTimesAll = stim_segs(:,1);
+    stimTimesAll = unique(stimTimesAll(isfinite(stimTimesAll)),'stable');
+    % Ne garder que les stimulations dont la fenetre complete se trouve
+    % dans l'enregistrement du plan courant.
+    validTrials = stimTimesAll-preActual >= planeStart-1e-8 & ...
+        stimTimesAll+postActual <= planeEnd+1e-8;
+    badSegs = getappdata(tuner_fig,'bad_segs_time');
+    badOmitted = 0;
+    if get(getappdata(hFig,'psth_bad_control'),'Value') && ~isempty(badSegs)
+        for j=find(validTrials(:)).'
+            t0 = stimTimesAll(j);
+            overlaps = badSegs(:,1)<(t0+postActual) & ...
+                badSegs(:,2)>(t0-preActual);
+            if any(overlaps)
+                validTrials(j) = false;
+                badOmitted = badOmitted+1;
+            end
+        end
+    end
+    stimTimes = stimTimesAll(validTrials);
+    nTrials = numel(stimTimes);
+    if nTrials==0
+        cla(axAvg); cla(axMap);
+        setappdata(hFig,'psth_ids_sorted',[]);
+        text(axMap,0.5,0.5, ...
+            'Aucun essai complet. Reduire la fenetre ou desactiver le filtre bad frames.', ...
+            'Units','normalized','HorizontalAlignment','center', ...
+            'FontSize',11);
+        set(hInfo,'String',sprintf('%d stimulation(s) detectee(s), aucune exploitable.', ...
+            numel(stimTimesAll)));
+        setappdata(hFig,'psth_refreshing',false);
+        sync_psth_cell_navigation(tuner_fig,hFig);
+        return;
+    end
+
+    % La conversion frame -> temps reproduit exactement celle des axes du
+    % tuner (offset du plan dans le referentiel fs_motion global).
+    nCells = numel(populationIDs);
+    counts = zeros(nCells,numel(centers));
+    rasterOK = (isnumeric(raster) || islogical(raster)) && ...
+        size(raster,1)>=max(populationIDs) && size(raster,2)>=nFrames;
+    for i=1:nCells
+        cid = populationIDs(i);
+        if rasterOK
+            frameIDs = find(raster(cid,1:min(nFrames,size(raster,2))));
+        elseif iscell(peaks) && cid<=numel(peaks)
+            frameIDs = double(peaks{cid}(:));
+        else
+            frameIDs = [];
+        end
+        if isempty(frameIDs)
+            continue;
+        end
+        frameIDs = double(frameIDs(:));
+        frameIDs = frameIDs(isfinite(frameIDs) & ...
+            frameIDs>=1 & frameIDs<=nFrames);
+        if isempty(frameIDs)
+            continue;
+        end
+        eventTimes = planeStart+(frameIDs-1)/fs;
+        for j=1:nTrials
+            stimT = stimTimes(j);
+            idx = eventTimes >= stimT-preActual & ...
+                eventTimes <= stimT+postActual;
+            if any(idx)
+                counts(i,:) = counts(i,:) + ...
+                    histcounts(eventTimes(idx)-stimT,edges);
+            end
+        end
+    end
+
+    % Reponse evoquee = variation du TAUX de pics post/pre-stimulation.
+    % Comparaison sur deux fenetres de meme duree (jusqu'a 2 secondes).
+    responseDuration = min([2,preActual,postActual]);
+    ixPre = centers>=-responseDuration-1e-8 & centers<0;
+    ixPost = centers>=0 & centers<responseDuration-1e-8;
+    if ~any(ixPre) || ~any(ixPost)
+        errordlg('Pas assez de bins pour calculer la reponse evoquee.', ...
+            'PSTH');
+        return;
+    end
+    ratePre = sum(counts(:,ixPre),2) / (nTrials*sum(ixPre)*bin_s);
+    ratePost = sum(counts(:,ixPost),2) / (nTrials*sum(ixPost)*bin_s);
+    evoked = ratePost-ratePre;
+    [~,sortIdx] = sortrows([-evoked,-ratePost,populationIDs],[1 2 3]);
+    sortedIDs = populationIDs(sortIdx);
+    sortedCounts = counts(sortIdx,:);
+    meanCounts = mean(counts,1);
+    setappdata(hFig,'psth_ids_sorted',sortedIDs);
+    setappdata(hFig,'psth_time_edges',edges);
+
+    cla(axAvg);
+    cla(axMap);
+    plot(axAvg,centers,meanCounts,'-','LineWidth',2.2, ...
+        'Color',[0.12 0.40 0.30]);
+    hold(axAvg,'on');
+    xline(axAvg,0,'--','Color',[0.03 0.50 0.72], ...
+        'LineWidth',1.5);
+    hold(axAvg,'off');
+    box(axAvg,'off');
+    ylabel(axAvg,{'Pics / bin','(moy. cellules)'},'FontSize',11);
+    title(axAvg,sprintf('Activite moyenne (%d cellules, %d stimulations)', ...
+        nCells,nTrials),'FontWeight','bold','FontSize',12);
+    set(axAvg,'XTickLabel',[],'FontSize',10);
+    ylim(axAvg,[0 max(0.1,1.12*max(meanCounts))]);
+
+    imagesc(axMap,[centers(1) centers(end)],[1 nCells],sortedCounts);
+    set(axMap,'YDir','reverse','FontSize',10);
+    colormap(axMap,hot(256));
+    caxis(axMap,[0 max(1,max(sortedCounts(:)))]);
+    box(axMap,'on');
+    hold(axMap,'on');
+    xline(axMap,0,'--','Color',[0.03 0.65 0.85], ...
+        'LineWidth',1.5);
+    hold(axMap,'off');
+    ylim(axMap,[0.5 nCells+0.5]);
+    yTicks = unique(round(linspace(1,nCells,min(10,nCells))));
+    set(axMap,'YTick',yTicks, ...
+        'YTickLabel',cellstr(num2str(sortedIDs(yTicks))));
+    xlabel(axMap,'Temps par rapport au debut de stimulation (s)', ...
+        'FontSize',11);
+    ylabel(axMap,'ID Combined (tri reponse evoquee)','FontSize',11);
+    title(axMap,'Nombre de pics par bin et par cellule (somme des essais)', ...
+        'FontSize',12);
+    hCB = colorbar(axMap,'eastoutside');
+    ylabel(hCB,'Nombre de pics / bin','FontSize',10);
+    % Placer explicitement la colorbar A DROITE du curseur PSTH.
+    % Eviter que colorbar() ne retrecisse l'axe et ne deplace la fleche.
+    set(axMap,'Units','normalized', ...
+        'Position',[0.105 0.123 0.680 0.512]);
+    set(axAvg,'Units','normalized', ...
+        'Position',[0.105 0.698 0.680 0.207]);
+    set(hCB,'Units','normalized', ...
+        'Position',[0.890 0.123 0.017 0.512]);
+    setappdata(hFig,'psth_colorbar',hCB);
+    linkaxes([axAvg axMap],'x');
+    xlim(axMap,[-preActual postActual]);
+
+    selectedName = char(string(getappdata(tuner_fig,'selected_signal')));
+    set(hInfo,'String',sprintf( ...
+        ['Tri : taux post (0-%.1f s) - taux pre (-%.1f-0 s) | ' ...
+         'Population : %s | %d / %d essais (bad frames : %d exclus)'], ...
+        responseDuration,responseDuration,selectedName, ...
+        nTrials,numel(stimTimesAll),badOmitted));
+    setappdata(hFig,'psth_refreshing',false);
+    update_psth_current_cell_highlight(tuner_fig);
+end
+
+function update_psth_current_cell_highlight(tuner_fig)
+    % Appelee depuis le tuner a chaque changement de cellule.
+    % Ne re-trie ni ne recalcule les donnees du PSTH.
+    if isempty(tuner_fig) || ~ishghandle(tuner_fig) || ...
+            ~isappdata(tuner_fig,'psth_figure')
+        return;
+    end
+    hFig = getappdata(tuner_fig,'psth_figure');
+    sync_psth_cell_navigation(tuner_fig,hFig);
+end
+
+function sync_psth_cell_navigation(tuner_fig,hFig)
+    % Meme ergonomie que le raster principal : fleche noire a gauche
+    % d'un curseur vertical, le tout avant la colorbar, sans aucune ligne
+    % horizontale superposee aux bins de la carte d'activite.
+    if isempty(tuner_fig) || ~ishghandle(tuner_fig) || ...
+            isempty(hFig) || ~isgraphics(hFig,'figure') || ...
+            ~isappdata(hFig,'psth_cell_slider') || ...
+            (isappdata(hFig,'psth_refreshing') && ...
+             getappdata(hFig,'psth_refreshing')) || ...
+            (isappdata(hFig,'psth_slider_syncing') && ...
+             getappdata(hFig,'psth_slider_syncing'))
+        return;
+    end
+    axMap = getappdata(hFig,'psth_axes_map');
+    hSlider = getappdata(hFig,'psth_cell_slider');
+    if isempty(axMap) || ~isgraphics(axMap,'axes') || ...
+            isempty(hSlider) || ~isgraphics(hSlider,'uicontrol')
+        return;
+    end
+    hArrow = getappdata(hFig,'psth_cell_arrow');
+
+    % Geometrie dans le referentiel de la figure PSTH, actualisee au zoom
+    % et a chaque redimensionnement (Windows / MATLAB).
+    axPix = getpixelposition(axMap,true);
+    figPix = getpixelposition(hFig);
+    if numel(axPix)==4 && numel(figPix)==4 && ...
+            all(isfinite([axPix figPix])) && ...
+            axPix(3)>0 && axPix(4)>0 && figPix(3)>0 && figPix(4)>0
+        sliderW = max(12,round(0.012*figPix(3)));
+        sliderX = axPix(1)+axPix(3)+max(32,round(0.029*figPix(3)));
+        % Limite droite strictement avant la barre de couleurs.
+        sliderX = min(sliderX,0.890*figPix(3)-sliderW-12);
+        margin = min(axPix(2),figPix(4)-axPix(2)-axPix(4));
+        endcap = max(0,min(round(0.010*figPix(4)),floor(margin-2)));
+        set(hSlider,'Units','pixels','Position',[ ...
+            round(sliderX),round(axPix(2)-endcap), ...
+            sliderW,round(axPix(4)+2*endcap)]);
+    end
+
+    ids = round(double(getappdata(hFig,'psth_ids_sorted')));
+    ids = ids(:);
+    n = numel(ids);
+    yl = ylim(axMap);
+    firstVisible = max(1,ceil(yl(1)));
+    lastVisible = min(n,floor(yl(2)));
+    if n==0 || any(~isfinite(yl)) || diff(yl)<=0 || ...
+            firstVisible>lastVisible
+        set(hSlider,'Visible','off','Enable','off');
+        if ~isempty(hArrow) && isgraphics(hArrow)
+            set(hArrow,'Visible','off');
+        end
+        return;
+    end
+
+    row = [];
+    if isappdata(tuner_fig,'cell_id')
+        cid = getappdata(tuner_fig,'cell_id');
+        if isnumeric(cid) && isscalar(cid) && isfinite(cid)
+            row = find(ids==round(cid),1,'first');
+        end
+    end
+    rowForSlider = row;
+    if isempty(rowForSlider) || rowForSlider<firstVisible || ...
+            rowForSlider>lastVisible
+        rowForSlider = firstVisible;
+    end
+
+    % Au dezoom complet, respecter l'orientation du slider native :
+    % premiere cellule en haut lorsque l'axe Y est inverse.
+    setappdata(hFig,'psth_slider_syncing',true);
+    syncCleanup = onCleanup(@() setappdata_if_valid( ...
+        hFig,'psth_slider_syncing',false)); %#ok<NASGU>
+    fullView = n>1 && ...
+        all(abs(yl-[0.5 n+0.5])<1e-6*max(1,n));
+    if n==1
+        set(hSlider,'Visible','on','Enable','off', ...
+            'Min',0,'Max',1,'Value',1,'SliderStep',[1 1]);
+    elseif fullView
+        if strcmp(get(axMap,'YDir'),'reverse')
+            sliderValue = n-rowForSlider+1;
+        else
+            sliderValue = rowForSlider;
+        end
+        smallStep = 1/(n-1);
+        largeStep = min(1,max(smallStep,5/(n-1)));
+        set(hSlider,'Visible','on','Enable','on', ...
+            'Min',1,'Max',n,'Value',sliderValue, ...
+            'SliderStep',[smallStep largeStep]);
+    else
+        span = diff(yl);
+        if strcmp(get(axMap,'YDir'),'reverse')
+            sliderValue = yl(2)-rowForSlider;
+        else
+            sliderValue = rowForSlider-yl(1);
+        end
+        sliderValue = max(0,min(span,sliderValue));
+        set(hSlider,'Visible','on','Enable','on', ...
+            'Min',0,'Max',span,'Value',sliderValue, ...
+            'SliderStep',[min(1,1/span) min(1,5/span)]);
+    end
+
+    if isempty(row) || row<yl(1) || row>yl(2)
+        if ~isempty(hArrow) && isgraphics(hArrow)
+            set(hArrow,'Visible','off');
+        end
+        return;
+    end
+    % Positionner la pointe au centre exact de la ligne de cellule.
+    frac = (row-yl(1))/diff(yl);
+    if strcmp(get(axMap,'YDir'),'reverse')
+        frac = 1-frac;
+    end
+    frac = max(0,min(1,frac));
+    rowY = axPix(2)+axPix(4)*frac;
+    sliderPix = getpixelposition(hSlider,false);
+    xArrow = round(axPix(1)+axPix(3)+1);
+    arrowW = max(14,min(28,sliderPix(1)-xArrow-2));
+    arrowH = max(18,round(0.030*figPix(4)));
+    yArrow = round(rowY-arrowH/2-3);
+    yArrow = max(round(axPix(2)), ...
+        min(round(axPix(2)+axPix(4)-arrowH),yArrow));
+    if isempty(hArrow) || ~isgraphics(hArrow,'uicontrol')
+        if ~isempty(hArrow) && isgraphics(hArrow)
+            delete(hArrow);
+        end
+        hArrow = uicontrol( ...
+            'Parent',hFig,'Style','text','Units','pixels', ...
+            'String',char(8592), ...
+            'FontSize',16,'FontWeight','bold', ...
+            'ForegroundColor',[0 0 0], ...
+            'BackgroundColor','w', ...
+            'HorizontalAlignment','center', ...
+            'Enable','inactive','HitTest','off', ...
+            'Tag','psth_current_cell_arrow');
+        setappdata(hFig,'psth_cell_arrow',hArrow);
+    end
+    set(hArrow,'Units','pixels', ...
+        'Position',[xArrow yArrow arrowW arrowH], ...
+        'String',char(8592),'Visible','on');
+    try
+        uistack(hArrow,'top');
+    catch
+    end
+end
+
+function psth_cell_slider_callback(tuner_fig,hFig,hSlider)
+    % Le curseur est interactif : clic / glissement = navigation dans le
+    % tuner principal, en utilisant toujours les IDs Combined originaux.
+    if isempty(tuner_fig) || ~ishghandle(tuner_fig) || ...
+            isempty(hFig) || ~isgraphics(hFig,'figure') || ...
+            isempty(hSlider) || ~isgraphics(hSlider,'uicontrol') || ...
+            (isappdata(hFig,'psth_slider_syncing') && ...
+             getappdata(hFig,'psth_slider_syncing'))
+        return;
+    end
+    axMap = getappdata(hFig,'psth_axes_map');
+    if isempty(axMap) || ~isgraphics(axMap,'axes')
+        return;
+    end
+    ids = round(double(getappdata(hFig,'psth_ids_sorted')));
+    ids = ids(:);
+    n = numel(ids);
+    if n==0
+        return;
+    end
+    yl = ylim(axMap);
+    firstVisible = max(1,ceil(yl(1)));
+    lastVisible = min(n,floor(yl(2)));
+    if firstVisible>lastVisible
+        return;
+    end
+    sliderValue = double(get(hSlider,'Value'));
+    fullView = n>1 && ...
+        all(abs(yl-[0.5 n+0.5])<1e-6*max(1,n));
+    if n==1
+        row = 1;
+    elseif fullView
+        if strcmp(get(axMap,'YDir'),'reverse')
+            row = n-round(sliderValue)+1;
+        else
+            row = round(sliderValue);
+        end
+    elseif strcmp(get(axMap,'YDir'),'reverse')
+        row = round(yl(2)-sliderValue);
+    else
+        row = round(yl(1)+sliderValue);
+    end
+    row = max(firstVisible,min(lastVisible,row));
+    select_combined_cell_in_tuner(tuner_fig,ids(row));
+    update_psth_current_cell_highlight(tuner_fig);
+end
+
+function close_tuner_psth_figure(tuner_fig,hFig)
+    if ~isempty(tuner_fig) && ishghandle(tuner_fig) && ...
+            isappdata(tuner_fig,'psth_figure') && ...
+            isequal(getappdata(tuner_fig,'psth_figure'),hFig)
+        setappdata(tuner_fig,'psth_figure',[]);
+    end
+    if ~isempty(hFig) && isgraphics(hFig,'figure')
+        delete(hFig);
+    end
+end
+
 function run_tuner_measure_from_button(fig,hButton,measure_name)
     if isempty(fig) || ~ishghandle(fig)
         return;
@@ -13233,7 +14873,8 @@ function plot_tuner_state_trace( ...
         axis(ax,'off');
         return;
     end
-    y = double(DF(cid,1:nFrames));
+    y = tuner_display_trace(DF(cid,:),getappdata(tuner_fig,'opts'));
+    y = y(1:nFrames);
     t = plane_offset + (0:nFrames-1)./fs_display;
     state_colors = get_tuner_state_colors();
     hold(ax,'on');
@@ -13258,38 +14899,6 @@ function plot_tuner_state_trace( ...
     % ============================================================
     % PICS DE LA CELLULE COURANTE
     %
-    % Conserver sur la figure complementaire States les marqueurs de pics
-    % affiches dans le tuner principal. Ils sont retraces a chaque
-    % changement de cellule, apres les segments colores, afin de rester
-    % visibles quelle que soit la couleur de l'etat sous-jacent.
-    % ============================================================
-    peak_idx = [];
-    if isappdata(tuner_fig,'auto_peaks')
-        peak_idx = getappdata(tuner_fig,'auto_peaks');
-    end
-    % Fallback sur le Raster sauvegarde si auto_peaks n'est pas disponible.
-    if isempty(peak_idx) && isappdata(tuner_fig,'Raster_saved')
-        Raster_saved = getappdata(tuner_fig,'Raster_saved');
-        if ~isempty(Raster_saved) && ismatrix(Raster_saved) && ...
-                cid<=size(Raster_saved,1)
-            peak_idx = find(Raster_saved(cid,1:min(nFrames,size(Raster_saved,2))));
-        end
-    end
-    if ~isempty(peak_idx)
-        peak_idx = double(peak_idx(:).');
-        peak_idx = unique(round(peak_idx));
-        peak_idx = peak_idx(isfinite(peak_idx) & ...
-            peak_idx>=1 & peak_idx<=nFrames);
-        if ~isempty(peak_idx)
-            plot(ax,t(peak_idx),y(peak_idx),'*', ...
-                'Color',[0.85 0.10 0.10], ...
-                'MarkerSize',5,'LineWidth',1, ...
-                'HitTest','off','PickableParts','none', ...
-                'HandleVisibility','off');
-        end
-    end
-
-    % ============================================================
     % ECHELLE Y DE LA TRACE
     %
     % Ne jamais laisser MATLAB resserrer la figure States autour de
@@ -15839,6 +17448,22 @@ function value = strip_selection_summary_temporal_fields(value)
         fields = intersect(fieldnames(value),obsolete);
         if ~isempty(fields)
             value = rmfield(value,fields);
+        end
+    end
+end
+
+function x = tuner_display_trace(x,opts)
+    x = double(x(:).');
+    if strcmp(opts.detection_mode,'deconvolution')
+        % Smooth finite runs separately so gaps remain gaps on the plot.
+        edges = diff([false isfinite(x) false]);
+        starts = find(edges == 1);
+        stops = find(edges == -1) - 1;
+        for k = 1:numel(starts)
+            frames = starts(k):stops(k);
+            if numel(frames) > opts.savgol_poly
+                x(frames) = savgol_transform(x(frames),opts);
+            end
         end
     end
 end
