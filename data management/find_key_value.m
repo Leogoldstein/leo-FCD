@@ -309,7 +309,7 @@ end
 end
 
 %% ========================================================================
-function [x, y, z_string] = get_position_xyz(node)
+function [x, y, z_string, z_focus, etl_raw] = get_position_xyz(node, z_focus, etl_raw)
 
 x = NaN;
 y = NaN;
@@ -317,8 +317,10 @@ z_string = '';
 
 subNodes = node.getElementsByTagName('SubindexedValues');
 
-z_focus = NaN;
-etl_raw = NaN;
+if nargin < 3
+    z_focus = NaN;
+    etl_raw = 0;
+end
 
 for j = 0:subNodes.getLength-1
 
@@ -483,117 +485,33 @@ for s = 0:seqNodes.getLength-1
         nan(1, n_planes);
 
 
-    % ==========================================================
-    % Lecture directe du Z de chaque plan
-    %
-    % IMPORTANT :
-    %
-    % On ne propage PAS la valeur du plan précédent.
-    %
-    % Si Prairie n'enregistre pas positionCurrent dans une Frame,
-    % le Z de ce plan reste NaN.
-    % ==========================================================
-
-    for f = 0:n_planes-1
-
-        frameNode = ...
-            frameNodesSeq.item(f);
-
-
-        % ------------------------------------------------------
-        % Numéro du plan
-        % ------------------------------------------------------
-
-        if frameNode.hasAttribute('index')
-
-            plane_idx = ...
-                str2double( ...
-                    char( ...
-                        frameNode.getAttribute('index')));
-
-        else
-
-            plane_idx = ...
-                f + 1;
-        end
-
-
-        if isnan(plane_idx) || ...
-                plane_idx < 1 || ...
-                plane_idx > n_planes
-
-            plane_idx = ...
-                f + 1;
-        end
-
-
-        % ------------------------------------------------------
-        % Recherche de positionCurrent dans CE plan uniquement
-        % ------------------------------------------------------
-
-        pvNodes = ...
-            frameNode.getElementsByTagName( ...
-                'PVStateValue');
-
-        frame_z = ...
-            NaN;
-
-
-        for p = 0:pvNodes.getLength-1
-
-            pvNode = ...
-                pvNodes.item(p);
-
-            if ~strcmp( ...
-                    char( ...
-                        pvNode.getAttribute('key')), ...
-                    'positionCurrent')
-
-                continue;
-            end
-
-
-            [~, ~, z_str] = ...
-                get_position_xyz( ...
-                    pvNode);
-
-
-            if ~isempty(z_str)
-
-                frame_z = ...
-                    str2double( ...
-                        z_str);
-
-                break;
-            end
-        end
-
-
-        % ------------------------------------------------------
-        % Sauvegarde uniquement si la Frame contient réellement Z
-        % ------------------------------------------------------
-
-        if isfinite(frame_z)
-
-            z_positions(plane_idx) = ...
-                frame_z;
-        end
+    % PrairieView stores the reference state under PVScan. Each frame
+    % overrides only the settings it records, independently of other frames.
+    xpath = javax.xml.xpath.XPathFactory.newInstance().newXPath();
+    nodeType = javax.xml.xpath.XPathConstants.NODE;
+    positionPath = 'PVStateShard/PVStateValue[@key="positionCurrent"]';
+    baseNode = xpath.evaluate(['/PVScan/' positionPath], xmlDoc, nodeType);
+    baseFocus = NaN;
+    baseEtl = 0;
+    baseZ = '';
+    if ~isempty(baseNode)
+        [~, ~, baseZ, baseFocus, baseEtl] = get_position_xyz(baseNode);
     end
 
+    for f = 0:n_planes-1
+        frameNode = frameNodesSeq.item(f);
+        plane_idx = str2double(char(frameNode.getAttribute('index')));
+        if ~ismember(plane_idx, 1:n_planes)
+            plane_idx = f + 1;
+        end
 
-    % ==========================================================
-    % Ne surtout PAS supprimer les NaN ici
-    %
-    % Il faut conserver une entrée par plan.
-    %
-    % Exemple :
-    %
-    %   [236.625 271.625 NaN]
-    %
-    % et non :
-    %
-    %   [236.625 271.625]
-    % ==========================================================
+        framePosition = xpath.evaluate(positionPath, frameNode, nodeType);
+        frameZ = baseZ;
+        if ~isempty(framePosition)
+            [~, ~, frameZ] = get_position_xyz(framePosition, baseFocus, baseEtl);
+        end
+        z_positions(plane_idx) = str2double(frameZ);
+    end
 
     break;
 end

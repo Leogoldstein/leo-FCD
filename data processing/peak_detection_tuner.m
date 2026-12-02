@@ -224,6 +224,9 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
             opts.cascade_model = saved_detection_opts.cascade_model;
             opts.cascade_model_Hz = saved_detection_opts.cascade_model_Hz;
             opts.cascade_input_Hz = saved_detection_opts.cascade_input_Hz;
+            if isfield(saved_detection_opts,'cascade_noise_levels')
+                opts.cascade_noise_levels = saved_detection_opts.cascade_noise_levels;
+            end
             assert(isequal(size(opts.cascade_counts),size(DF_raw)), ...
                 'Saved CASCADE counts and raw DF dimensions differ.');
             DF_sg = DF_raw;
@@ -436,7 +439,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
     setappdata(fig, 'selected_signal', selected_signal);
     % Tri de PRESENTATION uniquement. Le tri sauvegarde dans les resultats
     % reste celui de raster_processing, independamment de cette option.
-    setappdata(fig,'navigation_sort_mode','motion');
+    setappdata(fig,'navigation_sort_mode','similarity');
     %==============================================================
     % COMMENTAIRE
     %==============================================================
@@ -837,13 +840,9 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
             gcamp_rows = ...
                 find( ...
                     ~is_electroporated);
-            n = ...
-                min( ...
-                    numel(gcamp_rows), ...
-                    numel(iscell_idx));
-            iscell_idx_display( ...
-                gcamp_rows(1:n)) = ...
-                iscell_idx(1:n);
+            if numel(gcamp_rows) == numel(iscell_idx)
+                iscell_idx_display(gcamp_rows) = iscell_idx;
+            end
         else
             n = ...
                 min( ...
@@ -1003,8 +1002,11 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         'TooltipString', 'Entrer un indice iscell (0-based) puis appuyer sur Entrée', ...
         'KeyReleaseFcn', @(src,evnt) goto_identifier_keyrelease( ...
             fig,src,evnt,'iscell'));
-    % Trois tris exclusifs. Par defaut, afficher selon la correlation
-    % a la motion energy.
+    % Trois tris exclusifs, avec la similarité sélectionnée à l'ouverture.
+    quality_tip = 'Du score de qualité le plus faible au plus élevé';
+    if use_cascade
+        quality_tip = 'Bruit CASCADE : des cellules les plus bruitées aux moins bruitées';
+    end
     uicontrol( ...
         'Parent',ctrl_panel, ...
         'Style','togglebutton', ...
@@ -1013,6 +1015,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         'Position',[0.05 0.913 0.27 0.032], ...
         'Value',0, ...
         'Tag','cb_navigation_quality', ...
+        'TooltipString',quality_tip, ...
         'Callback',@(src,~) select_navigation_sort(fig,src,'quality'));
     uicontrol( ...
         'Parent',ctrl_panel, ...
@@ -1020,7 +1023,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         'String','Similarité', ...
         'Units','normalized', ...
         'Position',[0.34 0.913 0.29 0.032], ...
-        'Value',0, ...
+        'Value',1, ...
         'Tag','cb_navigation_similarity', ...
         'Callback',@(src,~) select_navigation_sort(fig,src,'similarity'));
     uicontrol( ...
@@ -1029,7 +1032,7 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         'String','Motion', ...
         'Units','normalized', ...
         'Position',[0.66 0.913 0.29 0.032], ...
-        'Value',1, ...
+        'Value',0, ...
         'Tag','cb_navigation_motion', ...
         'TooltipString','Tri décroissant selon corrélation Pearson DF/F - motion energy', ...
         'Callback',@(src,~) select_navigation_sort(fig,src,'motion'));
@@ -1291,12 +1294,22 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         'Tag','btn_measure_frequency', ...
         'Callback',@(src,~) run_tuner_measure_from_button( ...
             fig,src,'frequency'));
+    corr_width = 0.48;
+    if use_cascade
+        corr_width = 0.28;
+        uicontrol('Parent',measure_panel,'Style','pushbutton', ...
+            'String','Bursts','Units','normalized', ...
+            'Position',[0.56 0.54 0.19 0.38],'FontWeight','bold', ...
+            'FontSize',8.5,'Enable',on_off(metrics_available), ...
+            'Tag','btn_measure_bursts', ...
+            'Callback',@(src,~) run_tuner_measure_from_button(fig,src,'bursts'));
+    end
     uicontrol( ...
         'Parent',measure_panel, ...
         'Style','pushbutton', ...
         'String','Correlations', ...
         'Units','normalized', ...
-        'Position',[0.27 0.54 0.48 0.38], ...
+        'Position',[0.27 0.54 corr_width 0.38], ...
         'FontWeight','bold', ...
         'FontSize',8.5, ...
         'Enable',on_off(metrics_available), ...
@@ -1408,9 +1421,20 @@ function [F0, noise_est, valid_cells, DF_sg, DF_raw, Raster, ...
         [0.05 0.340 0.90 0.028]);
     set_detection_parameters_visibility(fig,false);
     if use_cascade
+        model_name = char(opts.cascade_model);
+        smoothing = regexp(model_name,'_smoothing([\d.]+)ms(?:_|$)','tokens','once');
+        smoothing_label = 'Lissage du modèle non renseigné';
+        if ~isempty(smoothing)
+            smoothing_label = sprintf('Lissage gaussien (σ) : %s ms',smoothing{1});
+        end
+        lines = {model_name, ...
+            sprintf('Acquisition %.3g Hz  |  CASCADE %g Hz',fs_plane,opts.cascade_model_Hz), ...
+            smoothing_label};
+        set(measure_panel,'Position',[0.05 0.370 0.90 0.105]);
         set(findobj(fig,'Tag','btn_toggle_detection_parameters'), ...
-            'Style','text','Callback',[],'String',sprintf('CASCADE | %.3g Hz -> %g Hz', ...
-            fs_plane,opts.cascade_model_Hz),'TooltipString',opts.cascade_model);
+            'Style','text','Callback',[],'Tag','cascade_model_info', ...
+            'Position',[0.02 0.480 0.96 0.100],'FontSize',8.5, ...
+            'FontWeight','normal','String',lines,'TooltipString',strjoin(lines,newline));
     end
     %==============================================================
     % REINITIALISER LES PARAMETRES DE DETECTION
@@ -2731,6 +2755,7 @@ function opts = run_tuner_cascade(DF_raw, fs_plane, bad_segs, opts)
     if status ~= 0, error('CascadeTorch failed: %s',msg); end
     result = load(target);
     opts.cascade_counts = result.counts;
+    opts.cascade_noise_levels = result.noise_levels(:);
     opts.cascade_model = strtrim(result.model);
     opts.cascade_model_Hz = result.model_rate;
     opts.cascade_input_Hz = fs_plane;
@@ -2867,6 +2892,28 @@ function [A, SNR, score, cells_sorted_by_quality, quality_min, quality_max, qual
         error('DF must be a 2D matrix [NCell x Nz].');
     end
     [NCell, ~] = size(DF);
+    quality_min  = double(1);
+    quality_max  = double(NCell);
+    quality_thr0 = double(max(1, round(0.5 * NCell)));
+    if strcmp(opts.detection_mode,'deconvolution')
+        A = nan(NCell,1);
+        SNR = nan(NCell,1);
+        if isfield(opts,'cascade_noise_levels') && numel(opts.cascade_noise_levels)==NCell
+            noise = opts.cascade_noise_levels(:);
+        else
+            % Anciennes sauvegardes : formule de cascade2p.utils.calculate_noise_levels.
+            bad = make_bad_mask_from_segments(bad_segs,size(DF,2));
+            noise = nan(NCell,1);
+            for cid = 1:NCell
+                trace = double(DF(cid,:));
+                trace(bad(:).' | ~isfinite(trace)) = NaN;
+                noise(cid) = 100 * median(abs(diff(trace)),'omitnan') / sqrt(opts.cascade_input_Hz);
+            end
+        end
+        score = -double(noise);
+        [~,cells_sorted_by_quality] = sort(score,'ascend','MissingPlacement','first');
+        return;
+    end
     noise_est = noise_est(:);
     if numel(noise_est) ~= NCell
         error('noise_est must have one value per cell (%d expected).', NCell);
@@ -2906,9 +2953,6 @@ function [A, SNR, score, cells_sorted_by_quality, quality_min, quality_max, qual
     end
     [~, cells_sorted_by_quality] = sort(score, 'ascend');
     cells_sorted_by_quality = cells_sorted_by_quality(:);
-    quality_min  = double(1);
-    quality_max  = double(NCell);
-    quality_thr0 = double(max(1, round(0.5 * NCell)));
 end
 function noise_est = estimate_noise(DF)
     [NCell, ~] = size(DF);
@@ -5103,6 +5147,10 @@ function refresh_cell_trace_list(list_fig,show_latest)
         shared_ymin = min(shared_ymin,min(norm_lows)-0.05);
     end
     shared_ylim = [shared_ymin 1.12];
+    event_max = 1;
+    for k = 1:numel(items)
+        event_max = max([event_max; items(k).event_counts(:)]);
+    end
     row_h = panel_pos(4)/n_visible;
     h_axes = gobjects(2,n_visible);
     for j = 1:n_visible
@@ -5138,9 +5186,8 @@ function refresh_cell_trace_list(list_fig,show_latest)
             stem(events_ax,item.t(item.event_frames),item.event_counts, ...
                 'Marker','none','Color',[0.12 0.30 0.55]);
         end
-        top = max([1; item.event_counts(:)]);
-        ylim(events_ax,[0 top*1.1]);
-        set(events_ax,'YTick',[0 top]);
+        ylim(events_ax,[0 event_max*1.1]);
+        set(events_ax,'YTick',[0 event_max]);
         ylabel(events_ax,item.event_label);
         if j == n_visible
             xlabel(events_ax,'Time (s)');
@@ -5264,6 +5311,16 @@ function refresh_data(fig)
         set(axF0,'XTickLabelMode','auto');
         xlabel(axF0,'Time (s)');
     else
+        peak_frames = getappdata(fig,'auto_peaks');
+        if islogical(peak_frames)
+            peak_frames = find(peak_frames);
+        end
+        peak_frames = peak_frames(peak_frames >= 1 & peak_frames <= T & ...
+            peak_frames == fix(peak_frames));
+        if ~isempty(peak_frames)
+            plot(ax,t(peak_frames),x(peak_frames),'r*','MarkerSize',7, ...
+                'LineStyle','none','HitTest','off','PickableParts','none');
+        end
         set(ax,'XTickLabelMode','auto','XTickMode','auto');
         xlabel(ax,'Time (s)');
     end
@@ -5454,11 +5511,25 @@ function refresh_data(fig)
                     round(cell_id));
         end
     end
+    electroporated_y = 0.95;
+    if use_cascade
+        % En déconvolution, le score de tri est l'opposé du bruit CASCADE.
+        quality = getappdata(fig,'score_quality');
+        noise_label = 'Bruit CASCADE indisponible';
+        if cell_id <= numel(quality) && isfinite(quality(cell_id))
+            noise_label = sprintf('Bruit CASCADE : %.3g %% ΔF/F / √Hz',-quality(cell_id));
+        end
+        hNoise = text(ax,0.985,0.98,noise_label,'Units','normalized', ...
+            'HorizontalAlignment','right','VerticalAlignment','top', ...
+            'Interpreter','none','BackgroundColor','w','Margin',2, ...
+            'HitTest','off','PickableParts','none','Tag','txt_cascade_noise');
+        electroporated_y = hNoise.Extent(2) - 0.02;
+    end
     if is_electroporated_cell
         text( ...
             ax, ...
             0.72, ...
-            0.95, ...
+            electroporated_y, ...
             'ÉLECTROPORÉE', ...
             'Units','normalized', ...
             'Color',[0.1 0.2 0.9], ...
@@ -6178,17 +6249,24 @@ function refresh_peak_raster(fig,view_before)
     cla(ax);
     hold(ax,'on');
     if nKept>0 && nFrames>0
-        % Une ligne graphique unique : nettement plus rapide qu'un objet
-        % par pic. Les rangs Y sont compacts ; les ticks sont des ID
-        % originaux, pas des indices de la matrice reduite sauvegardee.
-        [rank, frame] = find(raster_all(original_ids,:));
-        if ~isempty(frame)
-            t = plane_offset + (double(frame(:)')-1)/fs_plane;
-            y = double(rank(:)');
-            xp = reshape([t;t;nan(size(t))],[],1);
-            yp = reshape([y-0.46;y+0.46;nan(size(y))],[],1);
-            line(ax,xp,yp,'Color',[0 0 0],'LineWidth',1.15, ...
-                'HitTest','off','PickableParts','none');
+        opts = getappdata(fig,'opts');
+        if strcmp(opts.detection_mode,'deconvolution')
+            t = plane_offset + (0:nFrames-1)/fs_plane;
+            active = full(logical(raster_all(original_ids,:)));
+            h = imagesc(ax,t,1:nKept,uint8(active),[0 1]);
+            % Laisser visibles les bandes badframes/stimulation sous les pixels actifs.
+            set(h,'AlphaData',active,'HitTest','off','PickableParts','none');
+            colormap(ax,[1 1 1; 0 0 0]);
+        else
+            [rank, frame] = find(raster_all(original_ids,:));
+            if ~isempty(frame)
+                t = plane_offset + (double(frame(:)')-1)/fs_plane;
+                y = double(rank(:)');
+                xp = reshape([t;t;nan(size(t))],[],1);
+                yp = reshape([y-0.46;y+0.46;nan(size(y))],[],1);
+                line(ax,xp,yp,'Color',[0 0 0],'LineWidth',1.15, ...
+                    'HitTest','off','PickableParts','none');
+            end
         end
         ylim(ax,[0.5 nKept+0.5]);
         ticks = unique(round(linspace(1,nKept,min(8,nKept))));
@@ -9761,10 +9839,13 @@ function recompute_viewer_detection_all( ...
                 bad_segs, ...
                 fs_plane, ...
                 opts.window_size);
-        DF_sg_all = ...
-            savgol_transform( ...
-                DF_raw_all, ...
-                opts);
+        if strcmp(opts.detection_mode,'deconvolution')
+            opts = run_tuner_cascade(DF_raw_all,fs_plane,bad_segs,opts);
+            setappdata(fig,'opts',opts);
+            DF_sg_all = DF_raw_all;
+        else
+            DF_sg_all = savgol_transform(DF_raw_all,opts);
+        end
         noise_est_all = ...
             estimate_noise( ...
                 DF_raw_all);
@@ -12776,7 +12857,7 @@ function run_tuner_measure_from_button(fig,hButton,measure_name)
     end
     measure_name = lower(strtrim(char(string(measure_name))));
     if ~ismember(measure_name, ...
-            {'frequency','pairwise','states','motion_modulation','sce','clusters'})
+            {'frequency','bursts','pairwise','states','motion_modulation','sce','clusters'})
         return;
     end
     if ~isappdata(fig,'metrics_context')
@@ -12790,6 +12871,8 @@ function run_tuner_measure_from_button(fig,hButton,measure_name)
     end
 
     switch measure_name
+        case 'bursts'
+            required_functions = {'compute_cascade_burst_rates'};
         case 'frequency'
             required_functions = {'compute_tuner_frequency_metrics'};
         case 'pairwise'
@@ -12855,6 +12938,18 @@ function run_tuner_measure_from_button(fig,hButton,measure_name)
         activity = struct();
         network = struct();
         switch measure_name
+            case 'bursts'
+                [raster,bad,ids] = get_current_plan_sce_inputs( ...
+                    data_metrics,plane_index,getappdata(fig,'cell_type'));
+                opts = getappdata(fig,'opts');
+                counts = opts.cascade_counts(ids,1:size(raster,2));
+                activity.source_cell_ids = ids;
+                activity.counts = counts;
+                activity.bad_frames = bad;
+                [activity.rates,activity.burst_frames] = compute_cascade_burst_rates( ...
+                    counts,bad,getappdata(fig,'fs_plane'));
+                setappdata(fig,'last_burst_metrics',activity);
+
             case 'frequency'
                 activity = compute_tuner_frequency_metrics( ...
                     data_metrics, ...
@@ -12872,9 +12967,7 @@ function run_tuner_measure_from_button(fig,hButton,measure_name)
                 network = compute_tuner_pairwise_correlations( ...
                     DF_gcamp_network, ...
                     DF_mtor_network, ...
-                    bad_frame_mask_network, ...
-                    sampling_rate, ...
-                    0.5);
+                    bad_frame_mask_network);
                 setappdata(fig,'last_network_metrics',network);
 
             case 'states'
@@ -13427,6 +13520,7 @@ end
 function fields = metric_comment_fields()
     fields = { ...
         'frequency', ...
+        'bursts', ...
         'pairwise', ...
         'states', ...
         'motion_modulation', ...
@@ -13522,6 +13616,9 @@ function show_tuner_metrics_figure( ...
     end
 
     switch measure_name
+        case 'bursts'
+            fig_name = 'Bursts';
+            fig_pos = [0.15 0.08 0.70 0.82];
         case 'frequency'
             fig_name = 'Frequency';
             fig_pos = [0.25 0.22 0.50 0.56];
@@ -13619,6 +13716,16 @@ function show_tuner_metrics_figure( ...
     setappdata(results_fig,'metrics_comment_edit',hCommentEdit);
 
     switch measure_name
+        case 'bursts'
+            layout = tiledlayout(plot_panel,4,1, ...
+                'TileSpacing','compact','Padding','compact');
+            setappdata(results_fig,'metrics_ax_freq',nexttile(layout,1,[2 1]));
+            axDF = nexttile(layout,3);
+            axPA = nexttile(layout,4);
+            linkaxes([axDF axPA],'x');
+            setappdata(results_fig,'burst_ax_df',axDF);
+            setappdata(results_fig,'burst_ax_pa',axPA);
+
         case 'frequency'
             layout = tiledlayout(plot_panel,1,1, ...
                 'TileSpacing','compact','Padding','compact');
@@ -13629,9 +13736,9 @@ function show_tuner_metrics_figure( ...
             layout = tiledlayout(plot_panel,1,2, ...
                 'TileSpacing','compact','Padding','compact');
             axCorr = nexttile(layout,1);
-            axCoupling = nexttile(layout,2);
+            axMatrix = nexttile(layout,2);
             setappdata(results_fig,'metrics_ax_corr',axCorr);
-            setappdata(results_fig,'metrics_ax_coupling',axCoupling);
+            setappdata(results_fig,'metrics_ax_corr_matrix',axMatrix);
 
         case 'motion_modulation'
             layout = tiledlayout(plot_panel,2,1, ...
@@ -13764,6 +13871,49 @@ function refresh_tuner_metrics_figure(tuner_fig)
     end
 
     switch measure_name
+        case 'bursts'
+            ax = getappdata(results_fig,'metrics_ax_freq');
+            current = activity.rates(activity.source_cell_ids==selection_info.cell_id);
+            if isempty(current)
+                current = NaN;
+            end
+            label = sprintf('Moyenne : %.2f bursts/min',mean(activity.rates,'omitnan'));
+            plot_metric_histogram_with_current_bin(ax,activity.rates,current, ...
+                'Taux de bursts par cellule','Bursts / minute valide',label,[]);
+            subtitle(ax,'Au moins 3 PA, espacés de 0,5 s au maximum');
+            axDF = getappdata(results_fig,'burst_ax_df');
+            axPA = getappdata(results_fig,'burst_ax_pa');
+            cla(axDF);
+            cla(axPA);
+            row = find(activity.source_cell_ids==selection_info.cell_id,1);
+            if isempty(row) || size(activity.counts,2)==0
+                title(axDF,'Aucune trace analysée pour cette cellule');
+                return;
+            end
+            counts = full(double(activity.counts(row,:)));
+            frames = activity.burst_frames{row};
+            fs = getappdata(tuner_fig,'fs_plane');
+            t = (plane_index-1)/getappdata(tuner_fig,'fs_motion') + (0:numel(counts)-1)/fs;
+            DF = getappdata(tuner_fig,'DF_sg');
+            trace = tuner_display_trace(DF(selection_info.cell_id,:),getappdata(tuner_fig,'opts'));
+            trace = trace(1:numel(counts));
+            trace(activity.bad_frames) = NaN;
+            plot(axDF,t,trace,'k-');
+            title(axDF,sprintf('Cellule %d',selection_info.cell_id));
+            ylabel(axDF,'ΔF/F');
+            counts(activity.bad_frames) = NaN;
+            events = find(counts>0);
+            stem(axPA,t(events),counts(events),'Color',[0.35 0.35 0.35], ...
+                'Marker','none');
+            hold(axPA,'on');
+            stem(axPA,t(frames),counts(frames),'r','Marker','.', ...
+                'LineWidth',1.2);
+            hold(axPA,'off');
+            ylabel(axPA,'PA / image');
+            xlabel(axPA,'Temps (s)');
+            title(axPA,'En rouge : PA comptabilisés dans un burst');
+            xlim(axPA,[t(1) max(t(end),t(1)+1/fs)]);
+
         case 'frequency'
             if ~isappdata(results_fig,'metrics_ax_freq')
                 return;
@@ -13782,17 +13932,17 @@ function refresh_tuner_metrics_figure(tuner_fig)
 
         case 'pairwise'
             if ~isappdata(results_fig,'metrics_ax_corr') || ...
-                    ~isappdata(results_fig,'metrics_ax_coupling')
+                    ~isappdata(results_fig,'metrics_ax_corr_matrix')
                 return;
             end
             axCorr = getappdata(results_fig,'metrics_ax_corr');
-            axCoupling = getappdata(results_fig,'metrics_ax_coupling');
-            if isempty(axCorr) || isempty(axCoupling) || ...
+            axMatrix = getappdata(results_fig,'metrics_ax_corr_matrix');
+            if isempty(axCorr) || isempty(axMatrix) || ...
                     ~isgraphics(axCorr,'axes') || ...
-                    ~isgraphics(axCoupling,'axes')
+                    ~isgraphics(axMatrix,'axes')
                 return;
             end
-            [corr_values,current_corr,corr_label] = ...
+            [corr_values,current_corr,corr_label,C,x_label,y_label] = ...
                 get_tuner_correlation_distribution( ...
                     network,selection_info);
             plot_metric_histogram_with_current_bin( ...
@@ -13800,19 +13950,23 @@ function refresh_tuner_metrics_figure(tuner_fig)
                 'Corrélations pairwise', ...
                 'Corrélation de Pearson maximale',corr_label,[]);
 
-            [coupling_values,current_coupling,coupling_label] = ...
-                get_tuner_coupling_distribution( ...
-                    network,selection_info);
-            max_lag_sec = 0.5;
-            if isstruct(network) && isfield(network,'max_lag_sec') && ...
-                    isfinite(double(network.max_lag_sec))
-                max_lag_sec = double(network.max_lag_sec);
+            cla(axMatrix);
+            if isempty(C)
+                colorbar(axMatrix,'off');
+                axis(axMatrix,'off');
+                title(axMatrix,'Matrice de corrélation indisponible');
+            else
+                matrix_image = imagesc(axMatrix,C,[-1 1]);
+                matrix_image.AlphaData = isfinite(C);
+                axis(axMatrix,'on');
+                axis(axMatrix,'image');
+                set(axMatrix,'Color',[0.8 0.8 0.8]);
+                xlabel(axMatrix,x_label);
+                ylabel(axMatrix,y_label);
+                title(axMatrix,'Matrice de corrélation');
+                cb = colorbar(axMatrix);
+                cb.Label.String = 'r de Pearson';
             end
-            plot_metric_histogram_with_current_bin( ...
-                axCoupling,coupling_values,current_coupling, ...
-                sprintf('Coupling (lag +/- %.1f s)',max_lag_sec), ...
-                'Max |Pearson| avec moyenne du reste', ...
-                coupling_label,[]);
 
         case 'motion_modulation'
             if ~isappdata(results_fig,'metrics_ax_motion') || ...
@@ -14385,78 +14539,43 @@ function value = get_motion_diag_cell(A,field_name,p,default_value)
     value = A.(field_name){p};
 end
 
-function [values,current_value,label] = ...
+function [values,current_value,label,C,x_label,y_label] = ...
     get_tuner_correlation_distribution(network,selection_info)
-    values = [];
-    current_value = NaN;
-    if isfield(selection_info,'is_combined') && ...
-            selection_info.is_combined
-        label = 'Max Pearson combined';
-        if isstruct(network) && isfield(network,'max_corr_combined')
-            raw = double(network.max_corr_combined(:));
-        else
-            raw = [];
-        end
+    idx = selection_info.local_index;
+    if isfield(selection_info,'is_combined') && selection_info.is_combined
+        group = 'combined';
         idx = selection_info.combined_index;
+        label = 'Max Pearson combined';
+        x_label = 'Cellules (GCaMP puis électroporées)';
+        y_label = x_label;
     elseif strcmp(selection_info.population,'electroporated')
-        label = 'Max Pearson GCaMP-électroporée';
-        idx = selection_info.local_index;
-        if isstruct(network) && isfield(network,'max_corr_gcamp_mtor') && ...
-                ~isempty(network.max_corr_gcamp_mtor)
-            raw = double(network.max_corr_gcamp_mtor(:));
-        elseif isstruct(network) && isfield(network,'max_corr_mtor_mtor')
-            raw = double(network.max_corr_mtor_mtor(:));
-            label = 'Max Pearson électroporée-électroporée';
+        if isfield(network,'max_corr_gcamp_mtor') && ~isempty(network.max_corr_gcamp_mtor)
+            group = 'gcamp_mtor';
+            label = 'Max Pearson GCaMP-électroporée';
+            x_label = 'Cellules électroporées';
+            y_label = 'Cellules GCaMP';
         else
-            raw = [];
+            group = 'mtor_mtor';
+            label = 'Max Pearson électroporée-électroporée';
+            x_label = 'Cellules électroporées';
+            y_label = x_label;
         end
     else
+        group = 'gcamp_gcamp';
         label = 'Max Pearson GCaMP-GCaMP';
-        idx = selection_info.local_index;
-        if isstruct(network) && isfield(network,'max_corr_gcamp_gcamp')
-            raw = double(network.max_corr_gcamp_gcamp(:));
-        else
-            raw = [];
-        end
+        x_label = 'Cellules GCaMP';
+        y_label = x_label;
+    end
+    C = [];
+    raw = [];
+    if isfield(network,['cross_corr_' group])
+        C = network.(['cross_corr_' group]);
+        raw = network.(['max_corr_' group]);
     end
     values = raw(isfinite(raw));
+    current_value = NaN;
     if ~isempty(idx) && idx>=1 && idx<=numel(raw) && isfinite(raw(idx))
         current_value = raw(idx);
-    end
-end
-
-function [values,current_value,label] = ...
-    get_tuner_coupling_distribution(network,selection_info)
-    values = [];
-    current_value = NaN;
-    raw = [];
-    idx = [];
-    if isfield(selection_info,'is_combined') && ...
-            selection_info.is_combined
-        label = 'Coupling combined';
-        if isstruct(network) && isfield(network,'coupling_combined')
-            raw = double(network.coupling_combined(:));
-        end
-        idx = selection_info.combined_index;
-    elseif strcmp(selection_info.population,'electroporated')
-        label = 'Coupling électroporée au reste des électroporées';
-        if isstruct(network) && isfield(network,'coupling_mtor_mtor')
-            raw = double(network.coupling_mtor_mtor(:));
-        end
-        idx = selection_info.local_index;
-    else
-        label = 'Coupling GCaMP au reste des GCaMP';
-        if isstruct(network) && isfield(network,'coupling_gcamp_gcamp')
-            raw = double(network.coupling_gcamp_gcamp(:));
-        end
-        idx = selection_info.local_index;
-    end
-    values = raw(isfinite(raw));
-    if ~isempty(idx) && isscalar(idx) && isfinite(double(idx))
-        idx = round(double(idx));
-        if idx>=1 && idx<=numel(raw) && isfinite(raw(idx))
-            current_value = raw(idx);
-        end
     end
 end
 

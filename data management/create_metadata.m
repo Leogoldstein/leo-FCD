@@ -669,6 +669,22 @@ function [metadata_branch, rowTable] = ...
     % Extraction XML
     % ==============================================================
 
+    % Older spreadsheets can contain NaN for planes using the XML defaults.
+    if loaded_from_single_file && height(rowTable) == 1
+        cachedZ = rowTable.PositionZ{1};
+        if (ischar(cachedZ) || isstring(cachedZ)) && contains(string(cachedZ), 'NaN')
+            corrected = find_key_value(xml_file);
+            oldZ = sscanf(char(cachedZ), '%f');
+            newZ = sscanf(corrected.PositionZ, '%f');
+            if numel(oldZ) == numel(newZ) && any(isnan(oldZ) & isfinite(newZ))
+                for field = {'PositionZ', 'ZMin_um', 'ZMax_um', 'ZStep_um'}
+                    rowTable.(field{1}){1} = corrected.(field{1});
+                end
+                writetable(rowTable, output_path_single, 'FileType', 'spreadsheet');
+            end
+        end
+    end
+
     if ~loaded_from_single_file
 
         meta_xml = ...
@@ -1007,10 +1023,16 @@ function [group_table, modified] = ...
         end
     end
 
-    if any( ...
-            existing_dates == ...
-            string(current_date))
-
+    existingRow = find(existing_dates == string(current_date), 1);
+    if ~isempty(existingRow)
+        oldPositions = sscanf(char(string(group_table.PositionZ{existingRow})), '%f');
+        newPositions = sscanf(char(string(rowTable.PositionZ{1})), '%f');
+        if numel(oldPositions) == numel(newPositions) && any(isnan(oldPositions) & isfinite(newPositions))
+            for field = {'PositionZ', 'ZMin_um', 'ZMax_um', 'ZStep_um'}
+                group_table.(field{1})(existingRow) = rowTable.(field{1})(1);
+            end
+            modified = true;
+        end
         return;
     end
 

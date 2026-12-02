@@ -87,7 +87,7 @@ end
             selected_groups);
 
 
-    % --------------------------------------------------------
+    %% --------------------------------------------------------
     % MÉTADONNÉES
     % ---------------------------------------------------------
 
@@ -96,7 +96,7 @@ end
             selected_groups);
 
     
-    % --------------------------------------------------------
+    %% --------------------------------------------------------
     % MEAN IMAGES
     % ---------------------------------------------------------
 
@@ -104,7 +104,7 @@ end
         selected_groups, ...
         automatic_selection);
 
-    % --------------------------------------------------------
+    %% --------------------------------------------------------
     % RECAP
     % ---------------------------------------------------------
 
@@ -128,15 +128,19 @@ end
     %% --------------------------------------------------------
     % PEAK DETECTION
     % ---------------------------------------------------------
-    detection_mode = 'deconvolution';  % 'deconvolution' ou 'prominence'
-    workflow_mode = 'viewer';  % 'interactive', 'viewer', 'load_only', 'clear'
-    [selected_groups, recap_all] = ...
+    detection_mode = 'prominence';  % 'deconvolution' ou 'prominence'
+    workflow_mode = 'load_only';  % 'interactive', 'viewer', 'load_only', 'clear'
+    [selected_groups, recap_all, processed_animals] = ...
         DF_peak_detection( ...
             selected_groups, ...
             include_electroporated, ...
             automatic_selection, ...
             recap_all, ...
             workflow_mode, detection_mode);
+
+    %% Figures du traitement DF
+    generate_DF_figures(selected_groups, include_electroporated, ...
+        automatic_selection, detection_mode, processed_animals);
 %end
 
 

@@ -68,26 +68,26 @@ function save_mean_image_overviews( ...
 
 
     % Aligned images and metadata are optional.
-    % The ten first arguments allow running before any alignment.
-    if nargin < 10
+    % GCaMP alone is sufficient for an overview.
+    if nargin < 9
         error( ...
             'save_mean_image_overviews:MissingInputs', ...
-            'At least ten input arguments are required.');
+            'At least nine input arguments are required.');
     end
 
-    if nargin < 11 || isempty(meanImgs_electroporated)
+    if nargin < 10 || isempty(meanImgs_electroporated)
         meanImgs_electroporated = {};
     end
 
-    if nargin < 12 || isempty(alignedImgs_electroporated)
+    if nargin < 11 || isempty(alignedImgs_electroporated)
         alignedImgs_electroporated = {};
     end
 
-    if nargin < 13 || isempty(metadata_gcamp)
+    if nargin < 12 || isempty(metadata_gcamp)
         metadata_gcamp = struct();
     end
 
-    if nargin < 14 || isempty(metadata_electroporated)
+    if nargin < 13 || isempty(metadata_electroporated)
         metadata_electroporated = struct();
     end
 
